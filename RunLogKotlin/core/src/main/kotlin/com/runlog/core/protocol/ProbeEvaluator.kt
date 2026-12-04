@@ -208,12 +208,22 @@ object ProbeEvaluator {
             taskFace == "Y" && (stu == "N" || stu == "N0") -> "BLOCKED_STUDENT_STATUS"
             taskFace == "Y" && facePipelineReady -> "FACE_PIPELINE_READY"
             taskFace == "Y" -> "BLOCKED_FACE_REQUIRED"
-            taskFace == "N" -> "CLEAR"
+            taskFace == "N" || taskFace.isEmpty() -> "CLEAR"
             else -> "WARN_UNKNOWN"
         }
 
         when (faceGateLevel) {
-            "CLEAR" -> checks.add(ProbeCheckItem("人脸门禁", "OK", "runFaceStatus=N（本任务无需人脸抽检）"))
+            "CLEAR" -> checks.add(
+                ProbeCheckItem(
+                    "人脸门禁",
+                    "OK",
+                    if (taskFace.isEmpty()) {
+                        "runFaceStatus=null/空（官方客户端仅 'Y' 启用人脸，本任务无需人脸抽检）"
+                    } else {
+                        "runFaceStatus=N（本任务无需人脸抽检）"
+                    }
+                )
+            )
             "FACE_PIPELINE_READY" -> checks.add(
                 ProbeCheckItem(
                     "人脸门禁",
@@ -323,7 +333,7 @@ object ProbeEvaluator {
         val hasBlock = checks.any { it.severity == "BLOCK" }
         val summary = buildString {
             append(homeRule.raName.ifEmpty { "任务#${homeRule.id}" })
-            append(" | 人脸=").append(homeRule.runFaceStatus.ifEmpty { "?" })
+            append(" | 人脸=").append(homeRule.runFaceStatus.ifEmpty { "null" })
             if (stu.isNotEmpty()) append(" / 学生=").append(stu)
             append(" | 里程=").append(String.format(Locale.US, "%.1f~%.1fkm", homeRule.raSingleMileageMin, homeRule.raSingleMileageMax))
         }

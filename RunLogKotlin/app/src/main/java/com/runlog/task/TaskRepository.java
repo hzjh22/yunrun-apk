@@ -31,9 +31,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class TaskRepository {
-    private static final Pattern MILEAGE = Pattern.compile("\"recordMileage\"\\s*:\\s*([0-9.]+)");
-    private static final Pattern DURATION = Pattern.compile("\"duration\"\\s*:\\s*(\\d+)");
-    private static final Pattern PACE = Pattern.compile("\"recodePace\"\\s*:\\s*([0-9.]+)");
+    private static final Pattern MILEAGE = Pattern.compile("\"recordMileage\"\\s*:\\s*\"?([0-9.]+)\"?");
+    private static final Pattern DURATION = Pattern.compile("\"duration\"\\s*:\\s*\"?(\\d+)\"?");
+    private static final Pattern PACE = Pattern.compile("\"recodePace\"\\s*:\\s*\"?([0-9.]+)\"?");
     private static final String LEGACY_MIGRATED = "legacy_migrated";
 
     private final Context context;
@@ -189,7 +189,8 @@ public class TaskRepository {
         db.beginTransaction();
         try {
             for (String json : taskJsons) {
-                TaskSummary summary = parse("preview.json", sourceName, json);
+                String canonical = normalizeTaskEnvelope(json);
+                TaskSummary summary = parse("preview.json", sourceName, canonical);
                 if (!isUsable(summary)) continue;
                 usable++;
                 TaskSummary existing = findByFingerprint(db, summary.fingerprint);
@@ -201,7 +202,7 @@ public class TaskRepository {
                 String fileName = "extracted/" + prefix + stamp + "_" + String.format(Locale.US, "%02d", saved + 1) + ".json";
                 summary.fileName = fileName;
                 summary.sourceDir = sourceName;
-                insertTask(db, summary, json);
+                insertTask(db, summary, canonical);
                 saved++;
             }
             db.setTransactionSuccessful();
@@ -331,6 +332,27 @@ public class TaskRepository {
         TaskSummary summary = new TaskSummary();
         summary.fileName = fileName;
         summary.sourceDir = sourceDir;
+        try {
+            String clean = json == null ? "" : json.trim();
+            if (clean.startsWith("\uFEFF")) clean = clean.substring(1).trim();
+            JSONObject root = new JSONObject(clean);
+            JSONObject data = root.optJSONObject("data");
+            if (data == null) data = root;
+            summary.distanceKm = optFlexibleDouble(data, "recordMileage");
+            summary.durationSeconds = (int) optFlexibleDouble(data, "duration");
+            summary.pace = optFlexibleDouble(data, "recodePace");
+            JSONArray pts = data.optJSONArray("pointsList");
+            if (pts == null || pts.length() == 0) {
+                pts = data.optJSONArray("pointsArrayList");
+            }
+            summary.pointsCount = pts == null ? 0 : pts.length();
+            JSONArray manages = data.optJSONArray("manageList");
+            summary.manageCount = manages == null ? 0 : manages.length();
+            summary.fingerprint = fingerprint(json, summary);
+            return summary;
+        } catch (Exception ignored) {
+            // Fall back to regex only if JSONObject parsing fails
+        }
         summary.distanceKm = findDouble(MILEAGE, json);
         summary.durationSeconds = (int) findDouble(DURATION, json);
         summary.pace = findDouble(PACE, json);
@@ -342,6 +364,49 @@ public class TaskRepository {
         summary.manageCount = count(manage, "\"point\"");
         summary.fingerprint = fingerprint(json, summary);
         return summary;
+    }
+
+    private static String normalizeTaskEnvelope(String json) {
+        if (json == null) return "";
+        String trimmed = json.trim();
+        if (trimmed.startsWith("\uFEFF")) trimmed = trimmed.substring(1).trim();
+        if (!trimmed.startsWith("{")) return trimmed;
+        try {
+            JSONObject root = new JSONObject(trimmed);
+            JSONObject data = root.optJSONObject("data");
+            boolean hadDataWrapper = (data != null);
+            if (data == null) data = root;
+
+            JSONArray pts = data.optJSONArray("pointsList");
+            if ((pts == null || pts.length() == 0) && data.optJSONArray("pointsArrayList") != null) {
+                data.put("pointsList", data.optJSONArray("pointsArrayList"));
+            }
+
+            if (hadDataWrapper && root.has("code")) {
+                return root.toString();
+            }
+            JSONObject out = new JSONObject();
+            out.put("code", 200);
+            if (root.has("metadata") && root.opt("metadata") != null) {
+                out.put("metadata", root.opt("metadata"));
+            }
+            out.put("data", data);
+            return out.toString();
+        } catch (Exception ignored) {
+            return trimmed;
+        }
+    }
+
+    private static double optFlexibleDouble(JSONObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return 0.0;
+        Object val = obj.opt(key);
+        if (val == null || val == JSONObject.NULL) return 0.0;
+        if (val instanceof Number) return ((Number) val).doubleValue();
+        try {
+            return Double.parseDouble(String.valueOf(val).trim());
+        } catch (Exception ignored) {
+            return 0.0;
+        }
     }
 
     private void applyMeta(TaskSummary summary, String fileName, JSONObject meta) {
@@ -538,7 +603,7 @@ public class TaskRepository {
     private boolean looksLikeTask(String json) {
         return json.contains("recordMileage")
                 && json.contains("duration")
-                && (json.contains("pointsList") || json.contains("\"point\""));
+                && (json.contains("pointsList") || json.contains("pointsArrayList") || json.contains("\"point\""));
     }
 
     private boolean isUsable(TaskSummary summary) {

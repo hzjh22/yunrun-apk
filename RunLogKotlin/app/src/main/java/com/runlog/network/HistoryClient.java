@@ -12,9 +12,11 @@ import java.util.Set;
 
 public class HistoryClient {
     private static final int MAX_DETAIL_COUNT = 50;
+    private final AppConfig config;
     private final ApiClient api;
 
     public HistoryClient(AppConfig config) {
+        this.config = config;
         this.api = new ApiClient(config);
     }
 
@@ -27,14 +29,18 @@ public class HistoryClient {
      */
     public HistoryExtractionResult fetchTermStats() throws Exception {
         HistoryExtractionResult result = new HistoryExtractionResult();
-        String yearsJson = api.post("run/listXnYearXqByStudentId", "");
+        String yearsJson = api.postJsonChecked("run/listXnYearXqByStudentId", "", false, config.fixedEnvelope).toString();
         List<String> tableNames = parseTableNames(yearsJson);
         result.terms = tableNames.size();
         result.currentTermLabel = parseFirstTermLabel(yearsJson);
         readTermTarget(result);
         String newestTable = tableNames.isEmpty() ? "" : tableNames.get(0);
-        String listJson = api.post("run/crsReocordInfoList",
-                "{\"tableName\":\"" + escape(newestTable) + "\"}");
+        String listJson = api.postJsonChecked(
+                "run/crsReocordInfoList",
+                "{\"tableName\":\"" + escape(newestTable) + "\"}",
+                false,
+                config.fixedEnvelope
+        ).toString();
         readCurrentTermStats(listJson, newestTable, result);
         return result;
     }
@@ -42,7 +48,7 @@ public class HistoryClient {
     public HistoryExtractionResult extract(ProgressCallback callback) throws Exception {
         HistoryExtractionResult result = new HistoryExtractionResult();
         progress(callback, "正在读取历史学期");
-        String yearsJson = api.post("run/listXnYearXqByStudentId", "");
+        String yearsJson = api.postJsonChecked("run/listXnYearXqByStudentId", "", false, config.fixedEnvelope).toString();
         List<String> tableNames = parseTableNames(yearsJson);
         if (tableNames.isEmpty()) tableNames.add("");
         result.terms = tableNames.size();
@@ -54,7 +60,12 @@ public class HistoryClient {
         for (int termIndex = 0; termIndex < tableNames.size(); termIndex++) {
             String tableName = tableNames.get(termIndex);
             progress(callback, "正在读取记录列表: " + (tableName.isEmpty() ? "默认表" : tableName));
-            String listJson = api.post("run/crsReocordInfoList", "{\"tableName\":\"" + escape(tableName) + "\"}");
+            String listJson = api.postJsonChecked(
+                    "run/crsReocordInfoList",
+                    "{\"tableName\":\"" + escape(tableName) + "\"}",
+                    false,
+                    config.fixedEnvelope
+            ).toString();
             // The term response already carries the school's own counters
             // (sumNumber / sumKm / morningNum). Terms come back newest-first, so
             // index 0 is the semester currently being graded.
@@ -69,10 +80,14 @@ public class HistoryClient {
                 seenIds.add(ref.id);
                 progress(callback, "正在读取详情: " + ref.id);
                 String path = "R1".equalsIgnoreCase(ref.isMorning) ? "run/crsIsMoringReocordInfo" : "run/crsReocordInfo";
-                boolean gzipDetail = "run/crsReocordInfo".equals(path);
-                String detailJson = api.post(path, "{\"id\":\"" + escape(ref.id) + "\",\"tableName\":\"" + escape(ref.tableName) + "\"}", gzipDetail);
-                String taskJson = extractDataObject(detailJson);
-                if (looksLikeTask(taskJson)) {
+                String detailJson = api.postJsonChecked(
+                        path,
+                        "{\"id\":\"" + escape(ref.id) + "\",\"tableName\":\"" + escape(ref.tableName) + "\"}",
+                        false,
+                        config.fixedEnvelope
+                ).toString();
+                String taskJson = normalizeQualifiedTaskEnvelope(detailJson);
+                if (taskJson != null) {
                     result.taskJsons.add(taskJson);
                     result.detailRecords++;
                 }
@@ -142,7 +157,7 @@ public class HistoryClient {
      */
     private void readTermTarget(HistoryExtractionResult result) {
         try {
-            String homeJson = api.post("run/getHomeRunInfo", "");
+            String homeJson = api.postJsonChecked("run/getHomeRunInfo", "", false, config.fixedEnvelope).toString();
             JSONObject data = new JSONObject(homeJson).optJSONObject("data");
             if (data == null) return;
             result.targetRuns = parseInt(data.opt("raTargetNum"));
@@ -232,6 +247,9 @@ public class HistoryClient {
                 if (item == null) continue;
                 String sportType = item.optString("sportType", "");
                 if ("日常".equals(sportType) || "随堂".equals(sportType)) continue;
+                String remake = optCleanStr(item, "remake");
+                String qualified = optCleanStr(item, "isQualified");
+                if ("1".equals(remake) || "2".equals(qualified) || "0".equals(qualified)) continue;
                 String id = item.optString("id", "").trim();
                 if (id.isEmpty()) continue;
                 RecordRef ref = new RecordRef();
@@ -244,17 +262,47 @@ public class HistoryClient {
         return out;
     }
 
-    private static String extractDataObject(String json) throws Exception {
-        JSONObject root = new JSONObject(json);
-        Object data = root.opt("data");
-        return data == null ? json : data.toString();
+    private static String normalizeQualifiedTaskEnvelope(String detailJson) throws Exception {
+        JSONObject root = new JSONObject(detailJson);
+        JSONObject data = root.optJSONObject("data");
+        if (data == null) data = root;
+
+        String remake = optCleanStr(data, "remake");
+        String qualified = optCleanStr(data, "isQualified");
+        if ("1".equals(remake)) return null;
+        if (!qualified.isEmpty() && !"1".equals(qualified)) return null;
+
+        JSONArray pts = data.optJSONArray("pointsList");
+        if (pts == null || pts.length() == 0) {
+            JSONArray alt = data.optJSONArray("pointsArrayList");
+            if (alt != null && alt.length() > 0) {
+                data.put("pointsList", alt);
+                pts = alt;
+            }
+        }
+        if (pts == null || pts.length() == 0) return null;
+
+        JSONObject envelope = new JSONObject();
+        envelope.put("code", 200);
+        envelope.put("msg", "ok");
+        envelope.put("data", data);
+        String wrapped = envelope.toString();
+        return looksLikeTask(wrapped) ? wrapped : null;
+    }
+
+    private static String optCleanStr(JSONObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return "";
+        Object val = obj.opt(key);
+        if (val == null || val == JSONObject.NULL) return "";
+        String s = String.valueOf(val).trim();
+        return "null".equalsIgnoreCase(s) ? "" : s;
     }
 
     private static boolean looksLikeTask(String json) {
         return json != null
                 && json.contains("recordMileage")
                 && json.contains("duration")
-                && (json.contains("pointsList") || json.contains("\"point\""));
+                && (json.contains("pointsList") || json.contains("pointsArrayList") || json.contains("\"point\""));
     }
 
     private static void progress(ProgressCallback callback, String message) {

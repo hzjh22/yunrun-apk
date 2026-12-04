@@ -17,7 +17,8 @@
 | **Phase 4** | 全量验证、跨语言检验、合规扫描、文档同步与产物归档 | ✅ 已完成 | `f6bc403` | 6 阶段端到端测试通过；开源合规扫描 0 命中；外置 APK 归档校验完成 |
 | **Phase 5A** | v2.1 `:core` 人脸质量门 `K()` / 窗口调度 / `FaceVerifier` 状态机 / JSON 编解码 | ✅ 已完成 | `2bc4b8d` | `:core:runSelfTest`（含 6 组人脸单测与端到端人脸链路测试）全通过 |
 | **Phase 5B** | v2.1 `:app` EXIF/150KB 压缩、`FaceProfileStore`、可视 5 点标注弹窗与 Dry-Run 模拟 | ✅ 已完成 | `2d443d1` | `:core:runSelfTest` + `:app:assembleDebug` 成功打包 v2.1 APK |
-| **Phase 5C** | v2.1 架构与进度文档同步、开源合规扫描、产物归档 (`RunLog-v2.1-face-compare.apk`) | ✅ 已完成 | Phase 5C 提交 | 开源扫描 0 命中；外置 v2.1 APK 归档 SHA-256 校验完成 |
+| **Phase 5C** | v2.1 架构与进度文档同步、开源合规扫描、产物归档 (`RunLog-v2.1-face-compare.apk`) | ✅ 已完成 | `4eef1ee` | 开源扫描 0 命中；外置 v2.1 APK 归档 SHA-256 校验完成 |
+| **Phase 5D** | 历史数据 `data` 包装与解析修复、`runFaceStatus=null` 探测修正、清除 `cleaned_json/` | ✅ 已完成 | Phase 5D 提交 | `:core:runSelfTest` + `:app:assembleDebug` 通过；`cleaned_json` 已清空；APK 刷新归档 |
 
 ---
 
@@ -99,4 +100,11 @@
   3. 归档产物至 `E:\yunForNewVersion-master\yunForNewVersion-master\APK_输出\RunLog-v2.1-face-compare.apk`：
      - **大小**：`4,738,702` 字节（较 v2.0 仅增 62,879 字节，零额外第三方依赖）
      - **SHA-256**：`1542EA2EF88D537B9159DB02E5941A7B1E7FAEE21D89201BECDCE6C58CCC5571`
+- **Phase 5D（收尾缺陷清理与归档刷新）**：
+  1. 历史数据归一化与解析修复：`HistoryClient` 切换至 `postJsonChecked`、过滤 `remake="1"` 或 `isQualified!=1` 的不合格记录并统一保留 `{"code":200,"data":...}` 包装；`TaskRepository` 与 `TaskSummaryParser` 改用标准 JSON 解析，彻底修复 `manageList` 排前与引号数字失效问题，入库前统一规范 `data` 外层。
+  2. `ProbeEvaluator` 将 `runFaceStatus=null`/空值显式识别为 `CLEAR (OK)`（与 `RunClient` 行为一致）。
+  3. 通过 `git rm -r cleaned_json` 移除仓库中残留的 20 份历史轨迹 JSON，对齐 README 开源声明。
+  4. 重跑 `:core:runSelfTest` 与 `:app:assembleDebug` 全通过，刷新外置 APK `E:\yunForNewVersion-master\yunForNewVersion-master\APK_输出\RunLog-v2.1-face-compare.apk`：
+     - **大小**：`4,853,107` 字节
+     - **SHA-256**：`4FCAE734C756409346E6D626B811326B373BD319219D6595F9DF8F0308675B9F`
 - **回滚命令**：`git checkout main` 或 `git reset --hard backup/v1.1-pre-v2-upgrade`。

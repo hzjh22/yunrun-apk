@@ -101,6 +101,16 @@ private fun testLegacyCore() {
     check(task.durationSeconds == 956) { "task duration failed" }
     check(task.pointsCount == 2) { "task points failed: ${task.pointsCount}" }
     check(task.manageCount == 1) { "task manage count failed: ${task.manageCount}" }
+
+    // Bare object without `data` wrapper + manageList BEFORE pointsList + quoted numbers
+    val bareReordered = """{"manageList":[{"point":"5,6"}],"recodePace":"5.50","recordMileage":"2.20","duration":"726","pointsList":[{"point":"1,2"},{"point":"3,4"},{"point":"5,6"}]}"""
+    val taskBare = TaskSummaryParser.parse("bare.json", "import", bareReordered)
+    check(taskBare.distanceKm == 2.20 && taskBare.durationSeconds == 726 && taskBare.pace == 5.50) {
+        "quoted numeric parsing failed: $taskBare"
+    }
+    check(taskBare.pointsCount == 3 && taskBare.manageCount == 1) {
+        "manageList-before-pointsList parsing failed: $taskBare"
+    }
 }
 
 private fun testCryptoAndCodec() {
@@ -263,9 +273,20 @@ private fun testDeformEngine() {
     }
     check(failedWindow) { "impossible distance window should fail after 5 attempts" }
 
-    // Replay preview
     val replay = DeformRouteEngine.buildReplayRoute(taskJson, "replay.json")
     check(replay.scheme == "REPLAY" && replay.managePoints.size == 1) { "replay preview failed" }
+
+    // Wrapped vs bare historical task equivalence in DeformRouteEngine
+    val unwrappedDataJson = JsonParser.parseString(taskJson).asJsonObject.getAsJsonObject("data").toString()
+    val srcFromWrapped = DeformRouteEngine.extractSource(taskJson)
+    val srcFromBare = DeformRouteEngine.extractSource(unwrappedDataJson)
+    check(srcFromWrapped.points.size == srcFromBare.points.size && abs(srcFromWrapped.lengthM - srcFromBare.lengthM) < 1e-6) {
+        "wrapped vs bare extractSource mismatch"
+    }
+    val replayFromBare = DeformRouteEngine.buildReplayRoute(unwrappedDataJson, "bare_replay.json")
+    check(replayFromBare.rows.size == replay.rows.size && abs(replayFromBare.sendLengthKm - replay.sendLengthKm) < 1e-6) {
+        "wrapped vs bare buildReplayRoute mismatch"
+    }
 }
 
 private fun testWireProjector() {
@@ -683,6 +704,23 @@ private fun testProbeFaceReady() {
     val rN1 = ProbeEvaluator.evaluateProbe(rule, "N1", null, "14:00", facePipelineReady = true)
     check(rN1.faceGateLevel == "BLOCKED_STUDENT_STATUS" && !rN1.canProceedStrict) {
         "stu=N1 must always block"
+    }
+
+    // runFaceStatus = null should evaluate as CLEAR (OK, no face upload triggered)
+    val homeJsonFaceNull = """
+        {"code":200,"data":{"raTargetNum":40,"cralist":[{
+          "id":"201","raName":"大二男生跑","raType":"T3","raRunArea":"area2","schoolId":"113",
+          "raSingleMileageMin":2.0,"raSingleMileageMax":5.0,"raCadenceMin":120,"raCadenceMax":210,
+          "raDislikes":0,"passPointNum":5,"runFaceStatus":null,"dayStartTime":"06:30","dayEndTime":"22:00"
+        }]}}
+    """.trimIndent()
+    val nullRule = ProbeEvaluator.parseHomeTaskRule(homeJsonFaceNull)!!
+    val rNull = ProbeEvaluator.evaluateProbe(nullRule, "N", null, "14:00", facePipelineReady = false)
+    check(rNull.faceGateLevel == "CLEAR" && rNull.canProceedStrict) {
+        "runFaceStatus=null should be CLEAR and allowed: $rNull"
+    }
+    check(rNull.checks.firstOrNull()?.severity == "OK") {
+        "runFaceStatus=null check severity must be OK"
     }
 }
 
