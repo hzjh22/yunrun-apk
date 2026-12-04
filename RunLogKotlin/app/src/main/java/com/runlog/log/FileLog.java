@@ -2,21 +2,21 @@ package com.runlog.log;
 
 import android.content.Context;
 
-import java.io.File;
+import com.runlog.core.crypto.YunCrypto;
+
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Date;
 import java.util.Deque;
-import java.util.List;
 import java.util.Locale;
 
 public class FileLog {
-    private static final int TAIL_LINES = 12;
+    private static final int TAIL_LINES = 80;
     private final File logDir;
     private final File logFile;
     private final SimpleDateFormat stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
@@ -33,7 +33,8 @@ public class FileLog {
     }
 
     public synchronized void append(String message) {
-        String line = "[" + stamp.format(new Date()) + "] " + message + "\n";
+        String safeMsg = YunCrypto.redactJson(message == null ? "" : message);
+        String line = "[" + stamp.format(new Date()) + "] " + safeMsg + "\n";
         try (FileOutputStream out = new FileOutputStream(logFile, true)) {
             out.write(line.getBytes(StandardCharsets.UTF_8));
             cacheLine(line.trim());
@@ -42,13 +43,20 @@ public class FileLog {
     }
 
     public synchronized String tail() {
+        return readRecent(TAIL_LINES);
+    }
+
+    public synchronized String readRecent(int maxLines) {
         try {
             if (tailCache.isEmpty()) {
                 hydrateTailCache();
             }
             if (tailCache.isEmpty()) return "";
+            int skip = Math.max(0, tailCache.size() - Math.max(1, maxLines));
             StringBuilder builder = new StringBuilder();
+            int idx = 0;
             for (String line : tailCache) {
+                if (idx++ < skip) continue;
                 if (builder.length() > 0) builder.append('\n');
                 builder.append(line);
             }

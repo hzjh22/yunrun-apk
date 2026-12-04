@@ -2,6 +2,7 @@ package com.runlog.data;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -21,10 +22,6 @@ public class ConfigStore {
         if (!backupDir.exists()) backupDir.mkdirs();
     }
 
-    /**
-     * Records the edition the server demanded so the next launch starts from it
-     * instead of tripping the gate again.
-     */
     public void saveLearnedEdition(String edition) {
         if (edition == null || edition.trim().isEmpty()) return;
         prefs.edit().putString("app_edition", edition.trim()).apply();
@@ -35,18 +32,15 @@ public class ConfigStore {
         config.schoolId = prefs.getString("school_id", "");
         config.schoolName = prefs.getString("school_name", "");
         config.schoolHost = prefs.getString("school_host", AppConfig.DEFAULT_SCHOOL_HOST);
-        // The server periodically raises its minimum accepted app edition and answers
-        // code=911 "当前版本过低，请升级！" to anything older. A stored value therefore
-        // goes stale on its own, so never let a saved edition older than the build's
-        // default win — otherwise an upgraded APK keeps sending the rejected version.
-        // The corrected value is written back so the stored config matches what is
-        // actually being sent, which keeps the settings screen honest.
+
         String storedEdition = prefs.getString("app_edition", AppConfig.DEFAULT_APP_EDITION);
         config.appEdition = maxEdition(storedEdition, AppConfig.DEFAULT_APP_EDITION);
         if (!config.appEdition.equals(storedEdition)) {
             prefs.edit().putString("app_edition", config.appEdition).apply();
         }
         config.platform = prefs.getString("platform", "android");
+        String defaultSys = Build.VERSION.RELEASE == null ? "14" : Build.VERSION.RELEASE;
+        config.sysVersion = getOrDefault("sys_version", defaultSys);
         config.publicKey = getOrDefault("public_key", AppConfig.DEFAULT_PUBLIC_KEY);
         config.cipherKey = getOrDefault("cipher_key", AppConfig.DEFAULT_CIPHER_KEY);
         config.cipherKeyEncrypted = getOrDefault("cipher_key_encrypted", AppConfig.DEFAULT_CIPHER_KEY_ENCRYPTED);
@@ -63,6 +57,32 @@ public class ConfigStore {
         config.driftEnabled = prefs.getBoolean("drift_enabled", false);
         config.selectedTask = prefs.getString("selected_task", "");
         config.draft = prefs.getBoolean("draft", true);
+
+        config.legacyUuid = prefs.getBoolean("legacy_uuid", false);
+        config.fixedEnvelope = prefs.getBoolean("fixed_envelope", false);
+        config.strictFaceGate = prefs.getBoolean("strict_face_gate", true);
+        config.strictIsStandard = prefs.getBoolean("strict_is_standard", true);
+        config.realTimePacing = prefs.getBoolean("real_time_pacing", true);
+        config.dryRunDefault = prefs.getBoolean("dry_run_default", true);
+        config.splitCountFallback = Math.max(2, prefs.getInt("split_count_fallback", 10));
+        config.stridesFallback = Double.longBitsToDouble(
+                prefs.getLong("strides_fallback_bits", Double.doubleToRawLongBits(0.8)));
+        if (!Double.isFinite(config.stridesFallback) || config.stridesFallback <= 0.0) {
+            config.stridesFallback = 0.8;
+        }
+
+        config.routeScheme = prefs.getString("route_scheme", "DEFORM");
+        config.deformSeed = prefs.getLong("deform_seed", 31337L);
+        config.sampleSeconds = Math.max(1, Math.min(5, prefs.getInt("sample_seconds", 2)));
+        config.deformPreset = prefs.getString("deform_preset", "STANDARD");
+        config.offsetPct = Math.max(0, Math.min(50, prefs.getInt("offset_pct", 10)));
+        config.distanceMode = prefs.getString("distance_mode", "WINDOW");
+        config.minDistanceM = prefs.getString("min_distance_m", "");
+        config.maxDistanceM = prefs.getString("max_distance_m", "");
+        config.exactDistanceM = prefs.getString("exact_distance_m", "");
+        config.fenceName = prefs.getString("fence_name", "");
+        config.fenceGeoJson = prefs.getString("fence_geojson", "");
+        config.customProfileJson = prefs.getString("custom_profile_json", "");
         return config;
     }
 
@@ -77,6 +97,7 @@ public class ConfigStore {
                 .putString("school_host", nn(config.schoolHost))
                 .putString("app_edition", nn(config.appEdition))
                 .putString("platform", nn(config.platform))
+                .putString("sys_version", nn(config.sysVersion))
                 .putString("public_key", nn(config.publicKey))
                 .putString("cipher_key", nn(config.cipherKey))
                 .putString("cipher_key_encrypted", nn(config.cipherKeyEncrypted))
@@ -93,6 +114,26 @@ public class ConfigStore {
                 .putBoolean("drift_enabled", config.driftEnabled)
                 .putString("selected_task", nn(config.selectedTask))
                 .putBoolean("draft", config.draft)
+                .putBoolean("legacy_uuid", config.legacyUuid)
+                .putBoolean("fixed_envelope", config.fixedEnvelope)
+                .putBoolean("strict_face_gate", config.strictFaceGate)
+                .putBoolean("strict_is_standard", config.strictIsStandard)
+                .putBoolean("real_time_pacing", config.realTimePacing)
+                .putBoolean("dry_run_default", config.dryRunDefault)
+                .putInt("split_count_fallback", Math.max(2, config.splitCountFallback))
+                .putLong("strides_fallback_bits", Double.doubleToRawLongBits(config.stridesFallback))
+                .putString("route_scheme", nn(config.routeScheme))
+                .putLong("deform_seed", config.deformSeed)
+                .putInt("sample_seconds", Math.max(1, Math.min(5, config.sampleSeconds)))
+                .putString("deform_preset", nn(config.deformPreset))
+                .putInt("offset_pct", Math.max(0, Math.min(50, config.offsetPct)))
+                .putString("distance_mode", nn(config.distanceMode))
+                .putString("min_distance_m", nn(config.minDistanceM))
+                .putString("max_distance_m", nn(config.maxDistanceM))
+                .putString("exact_distance_m", nn(config.exactDistanceM))
+                .putString("fence_name", nn(config.fenceName))
+                .putString("fence_geojson", nn(config.fenceGeoJson))
+                .putString("custom_profile_json", nn(config.customProfileJson))
                 .apply();
         return backupFile;
     }
@@ -112,20 +153,6 @@ public class ConfigStore {
         deleteChildren(backupDir);
     }
 
-    public String toDisplay(AppConfig config) {
-        return "schoolId: " + nn(config.schoolId) +
-                "\nschoolName: " + nn(config.schoolName) +
-                "\nappEdition: " + nn(config.appEdition) +
-                "\nplatform: " + nn(config.platform) +
-                "\ntoken: " + Masking.value(config.token) +
-                "\ndeviceId: " + Masking.value(config.deviceId) +
-                "\ndeviceName: " + nn(config.deviceName) +
-                "\nuuid: " + Masking.value(config.uuid) +
-                "\n运行模式: " + runModeText(config.runMode) +
-                "\n数据选择: " + pickModeText(config.pickMode) +
-                "\ndraft: " + config.draft;
-    }
-
     private String toJson(AppConfig c) {
         return "{\n" +
                 "  \"school_id\": \"" + esc(c.schoolId) + "\",\n" +
@@ -133,12 +160,15 @@ public class ConfigStore {
                 "  \"school_host\": \"" + esc(c.schoolHost) + "\",\n" +
                 "  \"app_edition\": \"" + esc(c.appEdition) + "\",\n" +
                 "  \"platform\": \"" + esc(c.platform) + "\",\n" +
+                "  \"sys_version\": \"" + esc(c.sysVersion) + "\",\n" +
                 "  \"token\": \"" + esc(c.token) + "\",\n" +
                 "  \"device_id\": \"" + esc(c.deviceId) + "\",\n" +
                 "  \"device_name\": \"" + esc(c.deviceName) + "\",\n" +
                 "  \"uuid\": \"" + esc(c.uuid) + "\",\n" +
-                "  \"run_mode\": \"" + esc(c.runMode) + "\",\n" +
-                "  \"pick_mode\": \"" + esc(c.pickMode) + "\",\n" +
+                "  \"legacy_uuid\": " + c.legacyUuid + ",\n" +
+                "  \"fixed_envelope\": " + c.fixedEnvelope + ",\n" +
+                "  \"strict_face_gate\": " + c.strictFaceGate + ",\n" +
+                "  \"strict_is_standard\": " + c.strictIsStandard + ",\n" +
                 "  \"draft\": " + c.draft + "\n" +
                 "}\n";
     }
@@ -155,14 +185,6 @@ public class ConfigStore {
         return value;
     }
 
-    /**
-     * Returns whichever dotted version string is numerically newer.
-     *
-     * <p>Used so a stored app edition cannot regress below the one this build was
-     * compiled against. Compares segment by segment, padding the shorter side with
-     * zeros, so "3.6.10" correctly beats "3.6.7". Falls back to the build default
-     * whenever either side is not a plain dotted number.
-     */
     private static String maxEdition(String stored, String buildDefault) {
         if (stored == null || stored.trim().isEmpty()) return buildDefault;
         String a = stored.trim();
@@ -174,11 +196,11 @@ public class ConfigStore {
         for (int i = 0; i < len; i++) {
             int va = segment(pa, i);
             int vb = segment(pb, i);
-            if (va < 0 || vb < 0) return b;   // not a dotted numeric version -> trust build
+            if (va < 0 || vb < 0) return b;
             if (va > vb) return a;
             if (va < vb) return b;
         }
-        return b;   // equal -> build default
+        return b;
     }
 
     private static int segment(String[] parts, int index) {
@@ -200,14 +222,6 @@ public class ConfigStore {
             return "DATA";
         }
         return value == null || value.trim().isEmpty() ? "DATA" : value;
-    }
-
-    private static String runModeText(String value) {
-        return "DATA".equalsIgnoreCase(value) ? "历史数据模式" : nn(value);
-    }
-
-    private static String pickModeText(String value) {
-        return "SPECIFIED".equalsIgnoreCase(value) ? "指定数据" : "随机数据";
     }
 
     private static void deleteChildren(File dir) {

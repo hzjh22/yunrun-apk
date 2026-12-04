@@ -5,6 +5,13 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 
+import com.runlog.core.route.DeformConfig;
+import com.runlog.core.route.DeformProfile;
+import com.runlog.core.route.DeformRouteEngine;
+import com.runlog.core.route.GeoPoint;
+import com.runlog.core.route.RoutePreviewResult;
+import com.runlog.core.route.SourceRouteData;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -76,9 +83,47 @@ public class TaskRepository {
     public ImportResult importHistoryText(String sourceName, String text) throws Exception {
         List<String> candidates = extractTaskJsons(text);
         if (candidates.isEmpty()) {
-            return new ImportResult(0, 0, 0, storagePath(), "未识别到 tasklist 跑步数据");
+            String convertedGeo = tryConvertGeoJsonToTask(sourceName, text);
+            if (convertedGeo != null) {
+                return saveTaskJsons(sourceName, java.util.Collections.singletonList(convertedGeo),
+                        "geojson_import_", "GeoJSON 轨迹", "GeoJSON 解析失败");
+            }
+            return new ImportResult(0, 0, 0, storagePath(), "未识别到 tasklist 或 GeoJSON LineString 轨迹数据");
         }
         return saveTaskJsons(sourceName, candidates, "tasklist_import_", "跑步数据", "识别到候选数据，但未通过 tasklist 字段校验");
+    }
+
+    public synchronized boolean deleteTask(TaskSummary summary) {
+        migrateLegacyIfNeeded();
+        if (summary == null || summary.fileName == null) return false;
+        SQLiteDatabase db = dbHelper.getWritableDatabase();
+        int deleted = db.delete("tasks", "file_name=?", new String[]{summary.fileName});
+        return deleted > 0;
+    }
+
+    private String tryConvertGeoJsonToTask(String sourceName, String text) {
+        try {
+            SourceRouteData src = DeformRouteEngine.extractSource(text);
+            if (src.points.size() < 8) return null;
+            DeformConfig zeroCfg = new DeformConfig(
+                    31337L,
+                    2,
+                    src.lengthM,
+                    null,
+                    null,
+                    6.0,
+                    160.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    new DeformProfile(5.5, 0.0, 280.0, 0.0, 0.0, 200.0, 0.0, 0.0, 0.90, 0.0, 0.0, 0.0),
+                    "GCJ-02"
+            );
+            RoutePreviewResult result = DeformRouteEngine.generateDeformRoute(text, sourceName, zeroCfg, null);
+            return result.taskJson;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     public ImportResult saveExtractedTasks(String sourceName, List<String> taskJsons) throws Exception {
@@ -249,6 +294,8 @@ public class TaskRepository {
         summary.fingerprint = cursor.getString(cursor.getColumnIndexOrThrow("fingerprint"));
         summary.duplicateCount = cursor.getInt(cursor.getColumnIndexOrThrow("duplicate_count"));
         summary.useCount = cursor.getInt(cursor.getColumnIndexOrThrow("use_count"));
+        int updatedIdx = cursor.getColumnIndex("updated_at");
+        if (updatedIdx >= 0) summary.updatedAt = cursor.getLong(updatedIdx);
         return summary;
     }
 

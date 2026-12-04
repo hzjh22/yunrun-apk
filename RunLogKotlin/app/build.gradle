@@ -8,8 +8,8 @@ android {
         applicationId 'com.runlog'
         minSdkVersion 23
         targetSdkVersion 36
-        versionCode 2
-        versionName '1.0'
+        versionCode 3
+        versionName '2.0'
     }
 
     sourceSets {
@@ -20,7 +20,9 @@ android {
 }
 
 dependencies {
+    implementation project(':core')
     implementation 'org.bouncycastle:bcprov-jdk18on:1.79'
+    implementation 'com.google.code.gson:gson:2.11.0'
 }
 
 java {

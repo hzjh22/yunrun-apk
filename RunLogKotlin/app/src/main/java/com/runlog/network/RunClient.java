@@ -1,291 +1,464 @@
 package com.runlog.network;
 
+import android.os.SystemClock;
+
+import com.runlog.core.crypto.YunCrypto;
+import com.runlog.core.protocol.HomeTaskRule;
+import com.runlog.core.protocol.IsStandardVerdict;
+import com.runlog.core.protocol.ProbeEvaluator;
+import com.runlog.core.protocol.CapPointResult;
+import com.runlog.core.protocol.WirePayloadProjector;
+import com.runlog.core.protocol.YunFaceRequiredException;
+import com.runlog.core.protocol.YunIsStandardRejectedException;
+import com.runlog.core.protocol.YunRunNotPermittedException;
+import com.runlog.core.route.DeformRouteEngine;
+import com.runlog.core.route.ManagePointItem;
+import com.runlog.core.route.RoutePointRow;
 import com.runlog.data.AppConfig;
+import com.runlog.data.RunPlanStore;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.util.Random;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
+/**
+ * 3.6.7 protocol-aligned 6-stage run session executor supporting both real transport and offline Dry-Run.
+ */
 public class RunClient {
-    private static final double STRIDES = 0.8;
-    private static final int SPLIT_COUNT = 10;
-    private final AppConfig config;
-    private final ApiClient api;
-    private final Random random = new Random();
+    public static final int STAGE_PROBE = 1;
+    public static final int STAGE_START = 2;
+    public static final int STAGE_SPLITS = 3;
+    public static final int STAGE_IS_STANDARD = 4;
+    public static final int STAGE_TAIL = 5;
+    public static final int STAGE_FINISH = 6;
 
-    public RunClient(AppConfig config) {
-        this.config = config;
-        this.api = new ApiClient(config);
-    }
-
-    public RunResult runTable(String taskJson, ProgressCallback callback, StopCheck stopCheck) throws Exception {
-        if (taskJson == null || taskJson.trim().isEmpty()) {
-            throw new IllegalArgumentException("data mode requires one imported task JSON");
-        }
-        JSONObject data = taskData(taskJson);
-        JSONArray points = data.optJSONArray("pointsList");
-        if (points == null || points.length() == 0) {
-            throw new IllegalArgumentException("task JSON has no pointsList");
-        }
-        progress(callback, 8, "requesting /run/getHomeRunInfo");
-        HomeInfo home = loadHomeInfo(data);
-        checkStop(stopCheck);
-        progress(callback, 22, "starting run record");
-        StartInfo start = start(home);
-        int sent = 0;
-        for (int from = 0; from < points.length(); from += SPLIT_COUNT) {
-            checkStop(stopCheck);
-            JSONArray group = new JSONArray();
-            int to = Math.min(points.length(), from + SPLIT_COUNT);
-            for (int i = from; i < to; i++) {
-                JSONObject point = new JSONObject(points.getJSONObject(i).toString());
-                point.put("runStatus", "1");
-                point.put("isFence", "Y");
-                point.put("isMock", false);
-                point.put("ts", String.valueOf(System.currentTimeMillis() / 1000L));
-                group.put(point);
-            }
-            if (group.length() < 2) continue;
-            api.postGzipJson("run/splitPointCheating", buildSplit(home, start, data, group).toString());
-            sent++;
-            int percent = 25 + (int) (60.0 * to / points.length());
-            progress(callback, percent, "submitted split " + sent + " (" + to + "/" + points.length() + ")");
-            Thread.sleep(180);
-        }
-        checkStop(stopCheck);
-        progress(callback, 90, "submitting data finish");
-        String finish = api.post("run/finish", buildTableFinish(home, start, data).toString());
-        progress(callback, 100, "data run finished, splits=" + sent);
-        return new RunResult(start.recordId, sent, preview(finish));
-    }
-
-    private HomeInfo loadHomeInfo(JSONObject taskData) throws Exception {
-        String json = api.post("run/getHomeRunInfo", "");
-        JSONObject root = new JSONObject(json);
-        if (root.optInt("code", 200) != 200) {
-            throw new IllegalStateException("getHomeRunInfo failed: " + preview(json));
-        }
-        JSONObject data = root.optJSONObject("data");
-        JSONArray cralist = data == null ? null : data.optJSONArray("cralist");
-        if (cralist != null && cralist.length() > 0) {
-            return homeFromCra(cralist.getJSONObject(0), taskData);
-        }
-        return homeFromTask(taskData);
-    }
-
-    private HomeInfo homeFromCra(JSONObject item, JSONObject taskData) {
-        HomeInfo out = new HomeInfo();
-        out.raType = item.optString("raType");
-        out.raId = item.optString("id");
-        out.schoolId = firstNonBlank(item.optString("schoolId"), optString(taskData, "schoolId"), config.schoolId);
-        out.raRunArea = item.optString("raRunArea");
-        out.raMinDislikes = Math.max(1, item.optInt("raDislikes", 1));
-        int min = item.optInt("raCadenceMin", 0);
-        int max = item.optInt("raCadenceMax", 0);
-        if (min > 0 && max > 0) {
-            out.raCadenceMin = min + 30;
-            out.raCadenceMax = max - 150;
-            if (out.raCadenceMax < out.raCadenceMin) out.raCadenceMax = out.raCadenceMin;
-        }
-        if (out.raCadenceMin <= 0 || out.raCadenceMax <= 0) {
-            out.runSteps = cadenceFromTask(taskData);
-        }
-        String rawPoints = item.optString("points", "");
-        out.homePoints = rawPoints.isEmpty() ? new String[0] : rawPoints.split("\\|");
-        return out;
-    }
-
-    private HomeInfo homeFromTask(JSONObject data) {
-        HomeInfo out = new HomeInfo();
-        out.raType = firstNonBlank(optString(data, "raType"), optString(data, "recordRaType"));
-        out.raId = firstNonBlank(optString(data, "raId"), optString(data, "runAreaId"), optString(data, "recordRaId"));
-        out.schoolId = firstNonBlank(optString(data, "schoolId"), config.schoolId);
-        out.raRunArea = firstNonBlank(optString(data, "raRunArea"), optString(data, "runArea"), optString(data, "recordRunArea"));
-        out.runSteps = cadenceFromTask(data);
-        return out;
-    }
-
-    private StartInfo start(HomeInfo home) throws Exception {
-        JSONObject body = new JSONObject();
-        putIfPresent(body, "raRunArea", home.raRunArea);
-        putIfPresent(body, "raType", home.raType);
-        putIfPresent(body, "raId", home.raId);
-        String json = api.post("run/start", body.toString());
-        JSONObject root = new JSONObject(json);
-        if (root.optInt("code") != 200) {
-            throw new IllegalStateException("run/start failed: " + preview(json));
-        }
-        JSONObject data = root.optJSONObject("data");
-        if (data == null) throw new IllegalStateException("run/start has no data: " + preview(json));
-        StartInfo out = new StartInfo();
-        out.recordStartTime = data.optString("recordStartTime");
-        out.recordId = data.optString("id");
-        out.userName = data.optString("studentId");
-        return out;
-    }
-
-    private JSONObject buildTableFinish(HomeInfo home, StartInfo start, JSONObject data) throws Exception {
-        JSONObject body = commonFinish(home, start);
-        body.put("recordMileage", data.opt("recordMileage"));
-        body.put("recodeCadence", String.valueOf(data.opt("recodeCadence")));
-        body.put("recodePace", String.valueOf(data.opt("recodePace")));
-        body.put("recodeDislikes", String.valueOf(data.opt("recodeDislikes")));
-        body.put("duration", String.valueOf(data.opt("duration")));
-        body.put("manageList", data.optJSONArray("manageList") == null ? new JSONArray() : data.optJSONArray("manageList"));
-        return body;
-    }
-
-    private JSONObject commonFinish(HomeInfo home, StartInfo start) throws Exception {
-        JSONObject body = new JSONObject();
-        body.put("deviceName", config.deviceName);
-        body.put("sysEdition", android.os.Build.VERSION.RELEASE);
-        body.put("appEdition", config.appEdition);
-        body.put("raIsStartPoint", "Y");
-        body.put("raIsEndPoint", "Y");
-        putIfPresent(body, "raRunArea", home.raRunArea);
-        putIfPresent(body, "raId", home.raId);
-        putIfPresent(body, "raType", home.raType);
-        body.put("id", String.valueOf(start.recordId));
-        body.put("recordStartTime", start.recordStartTime);
-        body.put("remake", "1");
-        return body;
-    }
-
-    private JSONObject buildSplit(HomeInfo home, StartInfo start, JSONObject taskData, JSONArray points) throws Exception {
-        JSONObject first = points.getJSONObject(0);
-        JSONObject last = points.getJSONObject(points.length() - 1);
-        double mileage = last.optDouble("runMileage") - first.optDouble("runMileage");
-        double time = last.optDouble("runTime") - first.optDouble("runTime");
-        JSONObject body = new JSONObject();
-        body.put("StepNumber", ((int) mileage) / STRIDES);
-        body.put("a", 0);
-        body.put("b", JSONObject.NULL);
-        body.put("c", JSONObject.NULL);
-        body.put("mileage", mileage);
-        body.put("orientationNum", 0);
-        int runSteps = home.hasCadenceRange() ? randInt(home.raCadenceMin, home.raCadenceMax) : home.runSteps;
-        if (runSteps <= 0) runSteps = cadenceFromTask(taskData);
-        if (runSteps <= 0) {
-            throw new IllegalArgumentException("task JSON missing recodeCadence or recordMileage/duration for runSteps");
-        }
-        body.put("runSteps", runSteps);
-        body.put("cardPointList", points);
-        body.put("simulateNum", 0);
-        body.put("time", time);
-        body.put("crsRunRecordId", start.recordId);
-        body.put("speeds", String.valueOf(taskData.opt("recodePace")));
-        putIfPresent(body, "schoolId", home.schoolId);
-        body.put("strides", STRIDES);
-        body.put("userName", start.userName);
-        return body;
-    }
-
-    private static JSONObject taskData(String json) throws Exception {
-        JSONObject root = new JSONObject(json);
-        JSONObject data = root.optJSONObject("data");
-        return data == null ? root : data;
-    }
-
-    private static void progress(ProgressCallback callback, int percent, String message) {
-        if (callback != null) callback.onProgress(percent, message);
-    }
-
-    private static void checkStop(StopCheck stopCheck) throws InterruptedException {
-        if (stopCheck != null && stopCheck.shouldStop()) throw new InterruptedException("run stopped");
-    }
-
-    private int randInt(int min, int max) {
-        if (max <= min) return min;
-        return min + random.nextInt(max - min + 1);
-    }
-
-    private static int cadenceFromTask(JSONObject data) {
-        int direct = optInt(data, "recodeCadence", "runSteps", "recordCadence", "cadence");
-        if (direct > 0) return direct;
-        double mileageKm = data == null ? 0 : data.optDouble("recordMileage", 0);
-        double durationSeconds = data == null ? 0 : data.optDouble("duration", 0);
-        if (mileageKm > 0 && durationSeconds > 0) {
-            return Math.max(1, (int) Math.round((mileageKm * 1000.0 / STRIDES) / (durationSeconds / 60.0)));
-        }
-        return 0;
-    }
-
-    private static int optInt(JSONObject data, String... keys) {
-        if (data == null || keys == null) return 0;
-        for (String key : keys) {
-            if (key == null || !data.has(key)) continue;
-            int value = data.optInt(key, 0);
-            if (value > 0) return value;
-        }
-        return 0;
-    }
-
-    private static String optString(JSONObject data, String key) {
-        if (data == null || key == null || !data.has(key)) return "";
-        Object value = data.opt(key);
-        return value == null || value == JSONObject.NULL ? "" : String.valueOf(value).trim();
-    }
-
-    private static String firstNonBlank(String... values) {
-        if (values == null) return "";
-        for (String value : values) {
-            if (value != null && !value.trim().isEmpty()) return value.trim();
-        }
-        return "";
-    }
-
-    private static void putIfPresent(JSONObject body, String key, String value) throws Exception {
-        if (value != null && !value.trim().isEmpty()) {
-            body.put(key, value.trim());
-        }
-    }
-
-    private static String preview(String value) {
-        if (value == null) return "";
-        String flat = value.replace('\n', ' ').replace('\r', ' ');
-        return flat.length() > 240 ? flat.substring(0, 240) + "..." : flat;
-    }
-
-    public interface ProgressCallback {
-        void onProgress(int percent, String message);
+    public interface RunListener {
+        void onStage(int stage, int percent, String message);
+        void onTelemetry(double currentKm, double targetKm, long elapsedSec, int splitCount, String recordId);
+        void onLog(String line);
     }
 
     public interface StopCheck {
         boolean shouldStop();
     }
 
-    public static class RunResult {
+    public interface ProgressCallback {
+        void onProgress(int percent, String message);
+    }
+
+    public RunResult runTable(String taskJson, ProgressCallback callback, StopCheck stopCheck) throws Exception {
+        com.runlog.core.route.RoutePreviewResult preview = DeformRouteEngine.buildReplayRoute(taskJson, "replay.json");
+        RunPlanStore.LockedRunPlan plan = new RunPlanStore.LockedRunPlan(
+                "REPLAY", "replay.json", "replay.json", preview, "legacy bridge", System.currentTimeMillis()
+        );
+        return executePlan(plan, false, new RunListener() {
+            @Override
+            public void onStage(int stage, int percent, String message) {
+                if (callback != null) callback.onProgress(percent, message);
+            }
+
+            @Override
+            public void onTelemetry(double currentKm, double targetKm, long elapsedSec, int splitCount, String recordId) {
+            }
+
+            @Override
+            public void onLog(String line) {
+            }
+        }, stopCheck);
+    }
+
+    public static final class RunResult {
         public final String recordId;
         public final int splitCount;
+        public final double sentKm;
+        public final long elapsedSec;
         public final String responsePreview;
+        public final boolean dryRun;
 
-        public RunResult(String recordId, int splitCount, String responsePreview) {
+        public RunResult(
+                String recordId,
+                int splitCount,
+                double sentKm,
+                long elapsedSec,
+                String responsePreview,
+                boolean dryRun
+        ) {
             this.recordId = recordId;
             this.splitCount = splitCount;
+            this.sentKm = sentKm;
+            this.elapsedSec = elapsedSec;
             this.responsePreview = responsePreview;
+            this.dryRun = dryRun;
         }
     }
 
-    private static class HomeInfo {
+    private final AppConfig baseConfig;
+
+    public RunClient(AppConfig config) {
+        this.baseConfig = config;
+    }
+
+    public RunResult executePlan(
+            RunPlanStore.LockedRunPlan plan,
+            boolean dryRun,
+            RunListener listener,
+            StopCheck stopCheck
+    ) throws Exception {
+        if (plan == null || plan.preview == null || plan.preview.rows.size() < 2) {
+            throw new IllegalArgumentException("没有可执行的锁定路线，请先在「路线」页面刷新预览");
+        }
+
+        AppConfig cfg = baseConfig.copy();
+        FakeApiTransport fakeTransport = null;
+        ApiClient api;
+        if (dryRun) {
+            int dislikes = "DEFORM".equals(plan.scheme) ? 0 : plan.preview.managePoints.size();
+            fakeTransport = new FakeApiTransport(cfg.cipherKeyEncrypted, cfg.cipherKey, dislikes, "N");
+            if (blank(cfg.token)) cfg.token = "DRYRUN_TOKEN_000000";
+            if (blank(cfg.deviceId)) cfg.deviceId = "DRYRUN_DEVICE_0000000000";
+            if (blank(cfg.deviceName)) cfg.deviceName = "Android(DryRun)";
+            if (blank(cfg.uuid)) cfg.uuid = "00000000-0000-4000-8000-000000000000";
+            if (blank(cfg.schoolHost)) cfg.schoolHost = AppConfig.DEFAULT_SCHOOL_HOST;
+            cfg.publicKey = fakeTransport.getTestPublicKeyB64();
+            cfg.fixedEnvelope = false;
+            api = new ApiClient(cfg, fakeTransport);
+            log(listener, "[Dry-Run] 已启用离线 FakeApiTransport（真实 SM2+SM4+gzip 往返校验，零网络请求）");
+        } else {
+            api = new ApiClient(cfg, new HttpApiTransport());
+        }
+
+        double targetKm = plan.preview.sendLengthKm;
+        stage(listener, STAGE_PROBE, 6, "正在探测学校任务规则与人脸准入");
+        checkStop(stopCheck);
+
+        JSONObject homeObj = api.postJsonChecked("run/getHomeRunInfo", "", false, cfg.fixedEnvelope);
+        HomeTaskRule rule = ProbeEvaluator.parseHomeTaskRule(homeObj.toString());
+
+        String raRunArea = "";
         String raType = "";
         String raId = "";
-        String schoolId = "";
-        String raRunArea = "";
-        int raMinDislikes = 1;
-        int raCadenceMin = 0;
-        int raCadenceMax = 0;
-        int runSteps = 0;
-        String[] homePoints = new String[0];
+        String schoolId = cfg.schoolId;
+        String runFaceStatus = "";
+        int raDislikes = 0;
+        Integer passPointNum = null;
+        double mileageCapMeters = Double.MAX_VALUE;
 
-        boolean hasCadenceRange() {
-            return raCadenceMin > 0 && raCadenceMax > 0;
+        if (rule != null) {
+            raRunArea = rule.raRunArea;
+            raType = rule.raType;
+            raId = rule.id;
+            if (!blank(rule.schoolId)) schoolId = rule.schoolId;
+            runFaceStatus = rule.runFaceStatus;
+            raDislikes = rule.raDislikes;
+            passPointNum = rule.passPointNum;
+            if (rule.raSingleMileageMax > 0.0) {
+                mileageCapMeters = rule.raSingleMileageMax * 1000.0;
+            }
+            log(listener, String.format(
+                    Locale.US,
+                    "[探测] 任务=%s (%s) 里程=%.1f~%.1fkm 步频=%d~%d 人脸=%s 打卡=%d passPointNum=%s",
+                    rule.raName, rule.raType,
+                    rule.raSingleMileageMin, rule.raSingleMileageMax,
+                    rule.raCadenceMin, rule.raCadenceMax,
+                    runFaceStatus.isEmpty() ? "-" : runFaceStatus,
+                    raDislikes,
+                    passPointNum == null ? "null" : String.valueOf(passPointNum)
+            ));
+        } else {
+            JSONObject taskData = extractTaskData(plan.preview.taskJson);
+            raRunArea = firstNonBlank(optStr(taskData, "raRunArea"), optStr(taskData, "runArea"), optStr(taskData, "recordRunArea"));
+            raType = firstNonBlank(optStr(taskData, "raType"), optStr(taskData, "recordRaType"));
+            raId = firstNonBlank(optStr(taskData, "raId"), optStr(taskData, "runAreaId"), optStr(taskData, "recordRaId"));
+            if (blank(schoolId)) schoolId = optStr(taskData, "schoolId");
+            log(listener, "[探测] getHomeRunInfo 未返回 cralist，已回退历史任务元数据");
+        }
+
+        String stuStatus = "";
+        if (!blank(raRunArea)) {
+            try {
+                String rlReq = new JSONObject().put("raRunArea", raRunArea).toString();
+                JSONObject rlObj = api.postJsonChecked("run/getRlStatus", rlReq, false, cfg.fixedEnvelope);
+                stuStatus = ProbeEvaluator.parseFaceStudentStatus(rlObj.toString());
+                log(listener, "[探测] runFaceStudentStatus=" + (stuStatus.isEmpty() ? "-" : stuStatus)
+                        + " (" + ProbeEvaluator.interpretFaceStudentStatus(stuStatus) + ")");
+            } catch (Exception e) {
+                log(listener, "[探测] getRlStatus 跳过或失败: " + e.getMessage());
+            }
+        }
+
+        if (cfg.strictFaceGate) {
+            if ("Y".equalsIgnoreCase(runFaceStatus)) {
+                throw new YunFaceRequiredException(
+                        "该任务启用人脸核验 (runFaceStatus=Y)，已按严格门禁阻断，避免产生不合格记录",
+                        runFaceStatus, stuStatus);
+            }
+            if ("N1".equalsIgnoreCase(stuStatus)) {
+                throw new YunFaceRequiredException(
+                        "账号人脸状态为审核中 (runFaceStudentStatus=N1)，官方客户端同样禁跑",
+                        runFaceStatus, stuStatus);
+            }
+        }
+
+        if ("DEFORM".equals(plan.scheme) && raDislikes > 0) {
+            throw new IllegalStateException("该任务要求踩点 (raDislikes=" + raDislikes + ")，合成路线暂不支持踩点，请改用打表回放");
+        }
+
+        int uploadBatchSize = WirePayloadProjector.computeUploadBatchSize(passPointNum, cfg.splitCountFallback);
+        log(listener, "[批次] uploadBatchSize=" + uploadBatchSize + " (passPointNum=" + passPointNum + ", fallback=" + cfg.splitCountFallback + ")");
+
+        checkStop(stopCheck);
+        stage(listener, STAGE_START, 14, "正在请求 /run/start 创建会话");
+        String startPayload = WirePayloadProjector.buildStartJson(raRunArea, raType, raId);
+        JSONObject startRoot = api.postJsonChecked("run/start", startPayload, false, cfg.fixedEnvelope);
+        JSONObject startData = startRoot.optJSONObject("data");
+        if (startData == null) {
+            throw new IllegalStateException("run/start 缺少 data 对象");
+        }
+        String recordId = startData.optString("id", "").trim();
+        String recordStartTime = startData.optString("recordStartTime", "").trim();
+        String userName = startData.optString("studentId", "").trim();
+        String canSport = startData.optString("canSport", "").trim().toUpperCase(Locale.US);
+
+        log(listener, "[start] recordId=" + recordId + " recordStartTime=" + recordStartTime
+                + " canSport=" + (canSport.isEmpty() ? "-" : canSport));
+        telemetry(listener, 0.0, targetKm, 0L, 0, recordId);
+
+        if ("N".equals(canSport)) {
+            String warn = startData.optString("warnContent", "");
+            throw new YunRunNotPermittedException("服务端拒绝开始跑步 (canSport=N): " + warn, recordId);
+        }
+
+        stage(listener, STAGE_SPLITS, 18, dryRun ? "正在执行离线分段推演" : "开始逐点推进与分段上报");
+
+        List<RoutePointRow> sourceRows = plan.preview.rows;
+        List<RoutePointRow> emitted = new ArrayList<>(sourceRows.size());
+        List<RoutePointRow> buffer = new ArrayList<>(uploadBatchSize);
+
+        long epochSec = System.currentTimeMillis() / 1000L;
+        long startMonoMs = SystemClock.elapsedRealtime();
+        long prevPlannedTime = 0L;
+        int splitCount = 0;
+        double lastConfirmedMeters = 0.0;
+
+        for (int i = 0; i < sourceRows.size(); i++) {
+            checkStop(stopCheck);
+            RoutePointRow src = sourceRows.get(i);
+            long deltaSec = Math.max(0L, src.runTime - prevPlannedTime);
+            prevPlannedTime = src.runTime;
+
+            if (!dryRun && i > 0) {
+                if (cfg.realTimePacing) {
+                    sleepMonotonicInterruptible(deltaSec * 1000L, stopCheck);
+                } else {
+                    sleepMonotonicInterruptible(120L, stopCheck);
+                }
+            }
+
+            long elapsedSec;
+            if (dryRun || !cfg.realTimePacing) {
+                elapsedSec = src.runTime;
+            } else {
+                long monoElapsed = Math.round((SystemClock.elapsedRealtime() - startMonoMs) / 1000.0);
+                elapsedSec = Math.max(src.runTime, monoElapsed);
+                if (!emitted.isEmpty()) {
+                    RoutePointRow prev = emitted.get(emitted.size() - 1);
+                    elapsedSec = Math.max(elapsedSec, prev.runTime + Math.max(1L, deltaSec));
+                }
+            }
+
+            int runStep = src.runStep;
+            if ("DEFORM".equals(plan.scheme)) {
+                runStep = (int) Math.floor(elapsedSec * plan.preview.sendCadenceSpm / 60.0);
+            }
+
+            String speed = src.speed;
+            RoutePointRow prevEmitted = emitted.isEmpty() ? null : emitted.get(emitted.size() - 1);
+            if (prevEmitted != null) {
+                speed = DeformRouteEngine.clientSpeed(
+                        src.runMileage - prevEmitted.runMileage,
+                        elapsedSec - prevEmitted.runTime
+                );
+            }
+
+            RoutePointRow liveRow = new RoutePointRow(
+                    src.point,
+                    src.lon,
+                    src.lat,
+                    src.runMileage,
+                    elapsedSec,
+                    runStep,
+                    speed,
+                    "1",
+                    src.isFence,
+                    "0",
+                    String.valueOf(epochSec + elapsedSec)
+            );
+
+            CapPointResult capped = WirePayloadProjector.capPointAtMileage(liveRow, prevEmitted, mileageCapMeters);
+            RoutePointRow finalRow = capped.point;
+            emitted.add(finalRow);
+            buffer.add(finalRow);
+
+            if (buffer.size() >= uploadBatchSize) {
+                String splitJson = WirePayloadProjector.buildSplitJson(
+                        recordId, userName, schoolId, buffer, cfg.stridesFallback
+                );
+                JSONObject splitResp = api.postJsonChecked("run/splitPointCheating", splitJson, true, cfg.fixedEnvelope);
+                splitCount++;
+                lastConfirmedMeters = finalRow.runMileage;
+                buffer.clear();
+                int pct = 18 + (int) Math.round(64.0 * (i + 1) / sourceRows.size());
+                String msg = "已上传分段 #" + splitCount + " (" + (i + 1) + "/" + sourceRows.size() + " 点, "
+                        + String.format(Locale.US, "%.2f km", lastConfirmedMeters / 1000.0) + ")";
+                stage(listener, STAGE_SPLITS, Math.min(82, pct), msg);
+                telemetry(listener, lastConfirmedMeters / 1000.0, targetKm, elapsedSec, splitCount, recordId);
+                log(listener, "[split#" + splitCount + "] code=" + splitResp.optInt("code") + " msg=" + splitResp.optString("msg"));
+            } else if (i % 15 == 0 || capped.reachedCap) {
+                int pct = 18 + (int) Math.round(64.0 * (i + 1) / sourceRows.size());
+                telemetry(listener, finalRow.runMileage / 1000.0, targetKm, elapsedSec, splitCount, recordId);
+                stage(listener, STAGE_SPLITS, Math.min(82, pct),
+                        String.format(Locale.US, "推进中 %.2f / %.2f km", finalRow.runMileage / 1000.0, targetKm));
+            }
+
+            if (capped.reachedCap) {
+                log(listener, String.format(Locale.US, "[上限截断] 已达任务上限 %.2f km，提前进入结束链", mileageCapMeters / 1000.0));
+                break;
+            }
+        }
+
+        if (emitted.isEmpty()) {
+            throw new IllegalStateException("没有产生任何有效上报轨迹点");
+        }
+
+        RoutePointRow lastEmitted = emitted.get(emitted.size() - 1);
+        int finalDuration = Math.max(1, (int) lastEmitted.runTime);
+        double finalMileageKm = lastEmitted.runMileage / 1000.0;
+        double finalPace = finalMileageKm > 0.0 ? (finalDuration / 60.0) / finalMileageKm : plan.preview.sendPaceMinKm;
+        double finalCadence = lastEmitted.runStep > 0
+                ? lastEmitted.runStep * 60.0 / finalDuration
+                : plan.preview.sendCadenceSpm;
+        List<ManagePointItem> manageList = plan.preview.managePoints;
+
+        String p1Json = WirePayloadProjector.buildFinishJson(
+                finalMileageKm,
+                finalCadence,
+                finalPace,
+                manageList.size(),
+                manageList,
+                raRunArea,
+                raId,
+                raType,
+                recordId,
+                finalDuration,
+                recordStartTime,
+                cfg.deviceName,
+                cfg.sysVersion,
+                cfg.appEdition
+        );
+
+        checkStop(stopCheck);
+        stage(listener, STAGE_IS_STANDARD, 86, "正在执行 /run/isStandard 结束前预检");
+        JSONObject stdObj = api.postJsonChecked("run/isStandard", p1Json, false, cfg.fixedEnvelope);
+        IsStandardVerdict verdict = ProbeEvaluator.evaluateIsStandard(stdObj.toString());
+        log(listener, "[isStandard] isStandard=" + verdict.isStandard
+                + " isCheat=" + verdict.isCheat
+                + " msg=" + verdict.msg
+                + " listCount=" + verdict.listCount);
+
+        if ("Y".equals(verdict.isCheat) || (cfg.strictIsStandard && !verdict.approved)) {
+            throw new YunIsStandardRejectedException(verdict.isStandard, verdict.isCheat, verdict.msg);
+        }
+
+        if (!buffer.isEmpty()) {
+            checkStop(stopCheck);
+            stage(listener, STAGE_TAIL, 92, "正在补传尾批 " + buffer.size() + " 点");
+            if (buffer.size() == 1 && emitted.size() >= 2) {
+                buffer.add(0, emitted.get(emitted.size() - 2));
+            }
+            if (buffer.size() >= 2) {
+                String tailJson = WirePayloadProjector.buildSplitJson(
+                        recordId, userName, schoolId, buffer, cfg.stridesFallback
+                );
+                JSONObject tailResp = api.postJsonChecked("run/splitPointCheating", tailJson, true, cfg.fixedEnvelope);
+                splitCount++;
+                lastConfirmedMeters = lastEmitted.runMileage;
+                log(listener, "[尾批#" + splitCount + "] code=" + tailResp.optInt("code") + " msg=" + tailResp.optString("msg"));
+            }
+            buffer.clear();
+        }
+
+        checkStop(stopCheck);
+        stage(listener, STAGE_FINISH, 96, "正在提交 /run/finish");
+        JSONObject finishResp = api.postJsonChecked("run/finish", p1Json, false, cfg.fixedEnvelope);
+        String finishPreview = YunCrypto.redactJson(finishResp.toString());
+        log(listener, "[finish] " + finishPreview);
+
+        if (fakeTransport != null) {
+            List<FakeApiTransport.CallRecord> calls = fakeTransport.getRecords();
+            log(listener, "[Dry-Run] 假传输共验证 " + calls.size() + " 次加密请求信封，全部通过 3.6.7 线上字段断言");
+        }
+
+        telemetry(listener, finalMileageKm, targetKm, finalDuration, splitCount, recordId);
+        stage(listener, STAGE_FINISH, 100, (dryRun ? "[演练完成] " : "[跑步完成] ") + "recordId=" + recordId);
+        return new RunResult(recordId, splitCount, finalMileageKm, finalDuration, finishPreview, dryRun);
+    }
+
+    private static void sleepMonotonicInterruptible(long delayMs, StopCheck stopCheck) throws InterruptedException {
+        if (delayMs <= 0L) return;
+        long deadline = SystemClock.elapsedRealtime() + delayMs;
+        while (true) {
+            checkStop(stopCheck);
+            long remain = deadline - SystemClock.elapsedRealtime();
+            if (remain <= 0L) break;
+            Thread.sleep(Math.min(200L, remain));
         }
     }
 
-    private static class StartInfo {
-        String recordStartTime = "";
-        String recordId = "";
-        String userName = "";
+    private static void checkStop(StopCheck stopCheck) throws InterruptedException {
+        if (stopCheck != null && stopCheck.shouldStop()) {
+            throw new InterruptedException("用户已请求停止运行");
+        }
+    }
+
+    private static void stage(RunListener listener, int stage, int pct, String msg) {
+        if (listener != null) listener.onStage(stage, pct, msg);
+    }
+
+    private static void telemetry(RunListener listener, double curKm, double tgtKm, long elapsedSec, int splits, String recId) {
+        if (listener != null) listener.onTelemetry(curKm, tgtKm, elapsedSec, splits, recId);
+    }
+
+    private static void log(RunListener listener, String line) {
+        if (listener != null) listener.onLog(line);
+    }
+
+    private static JSONObject extractTaskData(String json) {
+        try {
+            JSONObject root = new JSONObject(json);
+            JSONObject data = root.optJSONObject("data");
+            return data == null ? root : data;
+        } catch (Exception ignored) {
+            return new JSONObject();
+        }
+    }
+
+    private static String optStr(JSONObject obj, String key) {
+        if (obj == null || key == null || !obj.has(key)) return "";
+        Object v = obj.opt(key);
+        return v == null || v == JSONObject.NULL ? "" : String.valueOf(v).trim();
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (!blank(v)) return v.trim();
+        }
+        return "";
+    }
+
+    private static boolean blank(String v) {
+        return v == null || v.trim().isEmpty();
     }
 }

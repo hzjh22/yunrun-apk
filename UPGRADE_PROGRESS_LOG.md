@@ -11,8 +11,8 @@
 | 阶段 | 内容 | 状态 | Git Commit | 验证状态 |
 |---|---|---|---|---|
 | **Phase 0** | Git 基线保护 + 架构书 + 进度日志 | ✅ 已完成 | `0bc184b` | 已建标签 `backup/v1.1-pre-v2-upgrade` 与分支 `feat/v2-develop-sync-ui-overhaul` |
-| **Phase 1** | `:core` 加密/异常/围栏/Deform/3.6.7投影/准入评估 + 自测 | ✅ 已完成 | Phase 1 提交 | `:core:runSelfTest` 全通过；Python↔Kotlin SM2/SM4/gzip 双向互解通过 |
-| **Phase 2** | `:app` 协议/传输/配置/Dry-Run/探测/会话控制器/仓库升级 | 待开始 | — | — |
+| **Phase 1** | `:core` 加密/异常/围栏/Deform/3.6.7投影/准入评估 + 自测 | ✅ 已完成 | `0cb5db6` | `:core:runSelfTest` 全通过；Python↔Kotlin SM2/SM4/gzip 双向互解通过 |
+| **Phase 2** | `:app` 协议/传输/配置/Dry-Run/探测/会话控制器/仓库升级 | ✅ 已完成 | Phase 2 提交 | `:core:runSelfTest` 与 `:app:compileDebugJavaWithJavac` 编译通过 |
 | **Phase 3** | 4 标签页专业工作台 UI 重构 + 离线轨迹画布 + 瘦身 `MainActivity` | 待开始 | — | — |
 | **Phase 4** | 全量验证、跨语言检验、合规扫描、文档同步与产物归档 | 待开始 | — | — |
 
@@ -45,3 +45,15 @@
   - 修复 `SelfTest.kt` 跨源码集 `@JvmField` 属性的智能转换报错；
   - 修正测试合成椭圆周长与 `recordMileage` 不匹配导致的几何超限失败，同时优化未设区间但几何不足时的报错文案；
   - 执行 `minSdk 23` 兼容性约束，全 `:core` 未使用 `java.util.Base64`。
+
+### Phase 2：`:app` 协议、传输、配置与会话控制层升级（2026-12-04）
+- **执行操作**：
+  1. `app/build.gradle` 接入 `project(':core')` 与 `gson:2.11.0`，版本升级至 `versionCode 3 / versionName "2.0"`。
+  2. `CryptoUtils.java` 重构为对 `:core` `YunCrypto` 的薄委托，消除重复密码学代码。
+  3. 升级 `AppConfig.java` / `ConfigStore.java` 并新增 `RunPlanStore.java`（持久化 `sysVersion`、`legacyUuid`、`fixedEnvelope`、安全门禁开关及合成路线参数；实现 Preview-Locks-Send 锁定计划存储）。
+  4. 新增 `ApiTransport.java`、`HttpApiTransport.java`（全局 CookieManager + 传输未知异常分类）、`FakeApiTransport.java`（离线 SM2+SM4+gzip 真实加解密与 3.6.7 线上字段不变量自检）。
+  5. 重写 `ApiClient.java`（对齐 3.6.7 11 项请求头、每请求随机 UUID 与随机信封、业务 `code != 200` 抛异常、保留 `code=911` 自动版本适配）。
+  6. 新增 `SchoolDirectoryClient.java`（`POST :9011/api/app/lisshtcool` 学校目录直查与缓存）、`RunProbeClient.java`（只读 `getHomeRunInfo + getRlStatus` 准入探测），升级 `LoginClient.java`。
+  7. 重写 `RunClient.java`（6 阶段执行、`passPointNum` 动态分批、`raSingleMileageMax` 截断、单调时钟真实耗时推进、`isStandard → 尾批 → finish` 结束链）并新增 `RunSessionController.java`。
+  8. 增强 `TaskRepository.java` / `TaskSummary.java` / `FileLog.java`（支持 GeoJSON 导入、单条删除、80 行缓存与全局脱敏）。
+- **验证**：`:core:runSelfTest` 通过，`:app:compileDebugJavaWithJavac` `BUILD SUCCESSFUL`。
