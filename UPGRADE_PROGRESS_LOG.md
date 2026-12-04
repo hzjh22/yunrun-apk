@@ -10,8 +10,8 @@
 
 | 阶段 | 内容 | 状态 | Git Commit | 验证状态 |
 |---|---|---|---|---|
-| **Phase 0** | Git 基线保护 + 架构书 + 进度日志 | ✅ 已完成 | Phase 0 提交 | 已建标签 `backup/v1.1-pre-v2-upgrade` 与分支 `feat/v2-develop-sync-ui-overhaul` |
-| **Phase 1** | `:core` 加密/异常/围栏/Deform/3.6.7投影/准入评估 + 自测 | 待开始 | — | — |
+| **Phase 0** | Git 基线保护 + 架构书 + 进度日志 | ✅ 已完成 | `0bc184b` | 已建标签 `backup/v1.1-pre-v2-upgrade` 与分支 `feat/v2-develop-sync-ui-overhaul` |
+| **Phase 1** | `:core` 加密/异常/围栏/Deform/3.6.7投影/准入评估 + 自测 | ✅ 已完成 | Phase 1 提交 | `:core:runSelfTest` 全通过；Python↔Kotlin SM2/SM4/gzip 双向互解通过 |
 | **Phase 2** | `:app` 协议/传输/配置/Dry-Run/探测/会话控制器/仓库升级 | 待开始 | — | — |
 | **Phase 3** | 4 标签页专业工作台 UI 重构 + 离线轨迹画布 + 瘦身 `MainActivity` | 待开始 | — | — |
 | **Phase 4** | 全量验证、跨语言检验、合规扫描、文档同步与产物归档 | 待开始 | — | — |
@@ -30,3 +30,18 @@
 - **变更文件**：
   - `UPGRADE_ARCHITECTURE_V2.md`（新增）
   - `UPGRADE_PROGRESS_LOG.md`（新增）
+
+### Phase 1：`:core` 核心引擎、加密与 3.6.7 载荷投影（2026-12-04）
+- **执行操作**：
+  1. 在 `RunLogKotlin/core/build.gradle` 引入已缓存的 `bcprov-jdk18on:1.79` 与 `gson:2.11.0`。
+  2. 实现 `crypto/YunCrypto.kt`（MD5 sign、随机 16B SM4、SM2 `0x04||C1||C3||C2`、APK `1f8b08000000000000ff` gzip 容器、三形态统一解码、敏感字段脱敏；严格使用 BouncyCastle Base64 兼容 Android minSdk 23）。
+  3. 实现 `protocol/YunExceptions.kt`（HTTP/传输未知/解码/业务code/人脸/禁跑/isStandard 分层异常）。
+  4. 实现 `route/RouteFenceValidator.kt`（GeoJSON 单环 Polygon 解析、面积/自交校验、线段切分围栏检查）。
+  5. 实现 `route/DeformRouteEngine.kt`（5.5m 重采样、法向 OU 游走、二维漂移、泊松衰减跳变、二分长度校准、三参数 ±10% 抽签、等时间/等里程三向自洽、110~220 步频合理性闸门、5 次区间重抽、打表回放预览）。
+  6. 实现 `protocol/WirePayloadProjector.kt`（3.6.7 `UpPointModel` 9 字段含 `isRunMock`、`UpPointsModel` 15 字段含 `times` 与显式 `b/c=null`、点列步数派生、`P1` `remake="0|{}"` 与空 `manageList` 省略、`passPointNum` 阈值、里程上限插值截断）。
+  7. 实现 `protocol/ProbeEvaluator.kt`（学校目录解析、`getHomeRunInfo` + `getRlStatus` 准入评估、每日时间窗校验、`isStandard`/`isCheat` 判定）。
+  8. 扩展 `SelfTest.kt` 并通过 `:core:runSelfTest`；同时完成 Python `_repo_develop/yun_http.py` 与 Kotlin `YunCrypto` 双向 SM2+SM4+gzip 互解验证。
+- **坑点与处理**：
+  - 修复 `SelfTest.kt` 跨源码集 `@JvmField` 属性的智能转换报错；
+  - 修正测试合成椭圆周长与 `recordMileage` 不匹配导致的几何超限失败，同时优化未设区间但几何不足时的报错文案；
+  - 执行 `minSdk 23` 兼容性约束，全 `:core` 未使用 `java.util.Base64`。
