@@ -56,6 +56,21 @@ object YunCrypto {
     }
 
     @JvmStatic
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            sb.append(String.format(java.util.Locale.US, "%02x", b.toInt() and 0xff))
+        }
+        return sb.toString()
+    }
+
+    @JvmStatic
+    fun base64NoWrap(bytes: ByteArray): String {
+        return Base64.toBase64String(bytes)
+    }
+
+    @JvmStatic
     fun md5Lower(text: String): String {
         val digest = MessageDigest.getInstance("MD5").digest(text.toByteArray(StandardCharsets.UTF_8))
         val sb = StringBuilder(digest.size * 2)
@@ -322,7 +337,7 @@ object YunCrypto {
 
     private fun redactInlineSecrets(text: String): String {
         return text.replace(
-            Regex("""(?i)\b(token|password|cipherKey|cipherKeyEncrypted|md5key|privatekey|sign)\s*([=:])\s*([^\s,;]+)""")
+            Regex("""(?i)\b(token|password|cipherKey|cipherKeyEncrypted|md5key|privatekey|sign|faceBaseData)\s*([=:])\s*([^\s,;]+)""")
         ) { m ->
             "${m.groupValues[1]}${m.groupValues[2]}${maskSecret(m.groupValues[3])}"
         }

@@ -42,7 +42,7 @@ data class ProbeReport(
     @JvmField val homeRule: HomeTaskRule?,
     @JvmField val faceStudentStatus: String,
     @JvmField val faceStudentMeaning: String,
-    @JvmField val faceGateLevel: String, // "CLEAR" | "BLOCKED_FACE_REQUIRED" | "BLOCKED_STUDENT_STATUS" | "WARN_UNKNOWN"
+    @JvmField val faceGateLevel: String, // "CLEAR" | "FACE_PIPELINE_READY" | "BLOCKED_FACE_REQUIRED" | "BLOCKED_STUDENT_STATUS" | "WARN_UNKNOWN"
     @JvmField val timeWindowText: String,
     @JvmField val inTimeWindow: Boolean,
     @JvmField val checks: List<ProbeCheckItem>,
@@ -180,7 +180,8 @@ object ProbeEvaluator {
         homeRule: HomeTaskRule?,
         faceStudentStatus: String?,
         plan: RoutePreviewResult?,
-        nowHHmm: String = ""
+        nowHHmm: String = "",
+        facePipelineReady: Boolean = false
     ): ProbeReport {
         val checks = ArrayList<ProbeCheckItem>()
         val stu = faceStudentStatus?.trim()?.uppercase(Locale.US).orEmpty()
@@ -203,24 +204,38 @@ object ProbeEvaluator {
 
         val taskFace = homeRule.runFaceStatus.uppercase(Locale.US)
         val faceGateLevel = when {
-            taskFace == "Y" -> "BLOCKED_FACE_REQUIRED"
             stu == "N1" -> "BLOCKED_STUDENT_STATUS"
+            taskFace == "Y" && (stu == "N" || stu == "N0") -> "BLOCKED_STUDENT_STATUS"
+            taskFace == "Y" && facePipelineReady -> "FACE_PIPELINE_READY"
+            taskFace == "Y" -> "BLOCKED_FACE_REQUIRED"
             taskFace == "N" -> "CLEAR"
             else -> "WARN_UNKNOWN"
         }
 
         when (faceGateLevel) {
             "CLEAR" -> checks.add(ProbeCheckItem("人脸门禁", "OK", "runFaceStatus=N（本任务无需人脸抽检）"))
+            "FACE_PIPELINE_READY" -> checks.add(
+                ProbeCheckItem(
+                    "人脸门禁",
+                    "WARN",
+                    "runFaceStatus=Y，已就绪本地照片+标注比对管线（将在 randomList 窗口自动上传，实际通过率需真机实测）"
+                )
+            )
             "BLOCKED_FACE_REQUIRED" -> checks.add(
                 ProbeCheckItem(
                     "人脸门禁",
                     "BLOCK",
-                    "任务启用人脸核验 (runFaceStatus=Y)，本工具无活体采集能力，强行提交大概率判废"
+                    "任务启用人脸核验 (runFaceStatus=Y)，尚未配置通过质量门的照片与标注，请先在「执行」页完成照片标注"
                 )
             )
-            "BLOCKED_STUDENT_STATUS" -> checks.add(
-                ProbeCheckItem("学生准入", "BLOCK", "runFaceStudentStatus=N1（审核中，官方客户端同样禁跑）")
-            )
+            "BLOCKED_STUDENT_STATUS" -> {
+                val msg = if (stu == "N1") {
+                    "runFaceStudentStatus=N1（审核中，官方客户端同样禁跑）"
+                } else {
+                    "runFaceStudentStatus=$stu（账号需先在官方 App 完成人脸采集，本工具不提供自动采集）"
+                }
+                checks.add(ProbeCheckItem("学生准入", "BLOCK", msg))
+            }
             else -> checks.add(
                 ProbeCheckItem(
                     "人脸门禁",

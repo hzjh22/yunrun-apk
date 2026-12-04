@@ -71,3 +71,26 @@ class YunIsStandardRejectedException(
     "状态检查未通过 (isStandard=$isStandard, isCheat=$isCheat" +
         (if (serverMsg.isNotBlank()) ", msg=$serverMsg" else "") + ")"
 )
+
+/**
+ * Facial photo, annotation, binding, or framing quality gate validation failed.
+ */
+open class YunFaceInputException @JvmOverloads constructor(
+    message: String,
+    cause: Throwable? = null
+) : YunException(message, cause)
+
+/**
+ * Face JPEG quality ladder exhausted without falling within the 150KB limit.
+ */
+class YunFaceCompressException(
+    message: String
+) : YunFaceInputException(message)
+
+/**
+ * Facial comparison failed, timed out, or missed a window -> session must stop without finish.
+ */
+class YunFaceRunStopException @JvmOverloads constructor(
+    message: String,
+    @JvmField val recordId: String = ""
+) : YunException(message)

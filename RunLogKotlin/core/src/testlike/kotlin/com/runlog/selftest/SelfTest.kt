@@ -9,9 +9,23 @@ import com.runlog.core.PcapTextParser
 import com.runlog.core.SignUtils
 import com.runlog.core.TaskSummaryParser
 import com.runlog.core.crypto.YunCrypto
+import com.runlog.core.face.BindApply
+import com.runlog.core.face.DetectionBundle
+import com.runlog.core.face.FaceBox
+import com.runlog.core.face.FaceBundleCodec
+import com.runlog.core.face.FaceConstants
+import com.runlog.core.face.FaceDetection
+import com.runlog.core.face.FaceOutcome
+import com.runlog.core.face.FacePoint
+import com.runlog.core.face.FaceQualityGate
+import com.runlog.core.face.FaceVerifier
+import com.runlog.core.face.FaceWindowScheduler
+import com.runlog.core.face.VerifierConfig
+import com.runlog.core.face.WindowTrigger
 import com.runlog.core.protocol.ProbeEvaluator
 import com.runlog.core.protocol.WirePayloadProjector
 import com.runlog.core.protocol.YunBusinessException
+import com.runlog.core.protocol.YunFaceInputException
 import com.runlog.core.route.DeformConfig
 import com.runlog.core.route.DeformProfile
 import com.runlog.core.route.DeformRouteEngine
@@ -37,6 +51,12 @@ fun main() {
     testWireProjector()
     testProbeAndIsStandard()
     testEndToEndDryRunWireChain()
+    testFaceQualityGate()
+    testFaceBundleCodec()
+    testFaceWindowScheduler()
+    testFaceVerifier()
+    testProbeFaceReady()
+    testEndToEndFaceDryRunWireChain()
     println("RunLog Kotlin selftest passed")
 }
 
@@ -428,4 +448,310 @@ private fun testEndToEndDryRunWireChain() {
         check(JsonParser.parseString(req).asJsonObject.get("remake").asString == "0|{}")
     }
     check(JsonParser.parseString(finishResp).asJsonObject.get("code").asInt == 200)
+}
+
+private fun samplePassBox() = FaceBox(100.0, 120.0, 260.0, 360.0)
+private fun samplePassPoints() = listOf(
+    FacePoint(130.0, 180.0),
+    FacePoint(230.0, 180.0),
+    FacePoint(180.0, 240.0),
+    FacePoint(140.0, 300.0),
+    FacePoint(220.0, 300.0)
+)
+
+private fun testFaceQualityGate() {
+    val pw = 400
+    val ph = 500
+    val pass = FaceQualityGate.checkFraming(samplePassBox(), samplePassPoints(), pw, ph)
+    check(pass.ok && pass.reason == "准备就绪") { "baseline gate must pass: ${pass.reason}" }
+
+    // Exact width bounds 0.4W .. 0.65W
+    check(FaceQualityGate.checkFraming(FaceBox(100.0, 120.0, 260.0, 360.0), samplePassPoints(), pw, ph).ok)
+    val tooFar = FaceQualityGate.checkFraming(FaceBox(100.0, 120.0, 259.9, 360.0), samplePassPoints(), pw, ph)
+    check(!tooFar.ok && tooFar.reason.contains("过远")) { "tooFar check failed: ${tooFar.reason}" }
+    check(FaceQualityGate.checkFraming(FaceBox(100.0, 120.0, 360.0, 340.0), samplePassPoints(), pw, ph).ok)
+    val tooClose = FaceQualityGate.checkFraming(FaceBox(100.0, 120.0, 361.0, 340.0), samplePassPoints(), pw, ph)
+    check(!tooClose.ok && tooClose.reason.contains("过近")) { "tooClose check failed: ${tooClose.reason}" }
+
+    // Margin bounds
+    check(!FaceQualityGate.checkFraming(FaceBox(100.0, 99.0, 260.0, 339.0), samplePassPoints(), pw, ph).ok)
+    check(!FaceQualityGate.checkFraming(FaceBox(100.0, 140.0, 260.0, 401.0), samplePassPoints(), pw, ph).ok)
+    check(!FaceQualityGate.checkFraming(FaceBox(39.0, 120.0, 199.0, 360.0), samplePassPoints(), pw, ph).ok)
+    check(!FaceQualityGate.checkFraming(FaceBox(141.0, 120.0, 361.0, 360.0), samplePassPoints(), pw, ph).ok)
+    check(!FaceQualityGate.checkFraming(FaceBox(-1.0, 120.0, 159.0, 360.0), samplePassPoints(), pw, ph).ok)
+
+    // Yaw NaN (0/0) passes vs Inf (x/0) fails
+    val nanPts = listOf(FacePoint(130.0, 180.0), FacePoint(130.0, 180.0), FacePoint(130.0, 240.0), FacePoint(140.0, 300.0), FacePoint(120.0, 300.0))
+    val nanRes = FaceQualityGate.checkFraming(samplePassBox(), nanPts, pw, ph)
+    check(nanRes.ok && nanRes.yaw.isNaN()) { "0/0 yaw should produce NaN and pass: ${nanRes.yaw}" }
+    val infPts = listOf(FacePoint(130.0, 180.0), FacePoint(130.0, 180.0), FacePoint(180.0, 240.0), FacePoint(140.0, 300.0), FacePoint(120.0, 300.0))
+    val infRes = FaceQualityGate.checkFraming(samplePassBox(), infPts, pw, ph)
+    check(!infRes.ok && infRes.yaw.isInfinite()) { "x/0 yaw should produce Inf and fail" }
+
+    // Pitch and roll bounds
+    val lowPitchPts = listOf(FacePoint(130.0, 180.0), FacePoint(230.0, 180.0), FacePoint(180.0, 200.0), FacePoint(140.0, 300.0), FacePoint(220.0, 300.0))
+    check(!FaceQualityGate.checkFraming(samplePassBox(), lowPitchPts, pw, ph).ok)
+    val highPitchPts = listOf(FacePoint(130.0, 180.0), FacePoint(230.0, 180.0), FacePoint(180.0, 290.0), FacePoint(140.0, 300.0), FacePoint(220.0, 300.0))
+    check(!FaceQualityGate.checkFraming(samplePassBox(), highPitchPts, pw, ph).ok)
+    val tiltedPts = listOf(FacePoint(130.0, 160.0), FacePoint(230.0, 200.0), FacePoint(180.0, 240.0), FacePoint(140.0, 300.0), FacePoint(220.0, 300.0))
+    check(!FaceQualityGate.checkFraming(samplePassBox(), tiltedPts, pw, ph).ok)
+
+    // Score gate
+    val lowScoreDet = FaceDetection(samplePassBox(), samplePassPoints(), score = 0.59, space = "image")
+    check(!FaceQualityGate.evaluate(lowScoreDet, pw, ph).ok)
+
+    // model640 letterbox coordinate mapping: symmetric 400x500 -> letterbox=(64, 0), scale=640/500=1.28
+    val offX = 64.0
+    val ox = 64.0
+    val oy = 0.0
+    val sx = (640.0 - 2.0 * ox) / pw.toDouble()
+    val sy = (640.0 - 2.0 * oy) / ph.toDouble()
+    val m640Box = FaceBox(
+        samplePassBox().x1 * sx + ox,
+        samplePassBox().y1 * sy + oy,
+        samplePassBox().x2 * sx + ox,
+        samplePassBox().y2 * sy + oy
+    )
+    val m640Pts = samplePassPoints().map { FacePoint(it.x * sx + ox, it.y * sy + oy) }
+    val m640Det = FaceDetection(m640Box, m640Pts, score = 0.95, space = "model640", letterboxX = offX, letterboxY = oy)
+    check(FaceQualityGate.evaluate(m640Det, pw, ph).ok) { "model640 mapping should pass" }
+
+    // Manual landmarks normalization + suggest box
+    val reversedOrder = listOf(
+        FacePoint(230.0, 180.0), FacePoint(130.0, 180.0),
+        FacePoint(180.0, 240.0),
+        FacePoint(220.0, 300.0), FacePoint(140.0, 300.0)
+    )
+    val normalized = FaceQualityGate.normalizeManualLandmarks(reversedOrder)
+    check(normalized[0].x < normalized[1].x && normalized[3].x < normalized[4].x)
+    val autoBox = FaceQualityGate.suggestBoxFromLandmarks(normalized, pw, ph)
+    check(FaceQualityGate.evaluate(FaceDetection(autoBox, normalized, 1.0, "image"), pw, ph).ok) {
+        "suggested box from normal frontal points must pass K()"
+    }
+}
+
+private fun testFaceBundleCodec() {
+    val fakePhotoBytes = "FAKE_JPEG_PHOTO_BYTES_V21".toByteArray(Charsets.UTF_8)
+    val sha = YunCrypto.sha256Hex(fakePhotoBytes)
+    val det = FaceDetection(samplePassBox(), samplePassPoints(), 0.95, "image")
+    val bundle = DetectionBundle(det, sha, "selfie.jpg", BindApply(afterExif = true, mirrored = false))
+    val json = FaceBundleCodec.toJson(bundle)
+    val parsed = FaceBundleCodec.parseBundle(json)
+    FaceBundleCodec.verifyPhotoBinding(parsed, fakePhotoBytes, false)
+
+    // Legacy single-detection format parse
+    val legacyJson = """{"box":[100,120,260,360],"points":[[130,180],[230,180],[180,240],[140,300],[220,300]],"score":0.9,"space":"image","source_sha256":"$sha","bind_apply":{"after_exif":true,"mirrored":false}}"""
+    val legacyParsed = FaceBundleCodec.parseBundle(legacyJson)
+    FaceBundleCodec.verifyPhotoBinding(legacyParsed, fakePhotoBytes, false)
+
+    // Rejections: missing sha / wrong sha / after_exif=false / mirrored mismatch
+    var rejected = 0
+    fun expectReject(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: YunFaceInputException) {
+            rejected++
+        }
+    }
+    expectReject { FaceBundleCodec.verifyPhotoBinding(bundle.copy(sourceSha256 = null), fakePhotoBytes, false) }
+    expectReject { FaceBundleCodec.verifyPhotoBinding(bundle.copy(sourceSha256 = "0".repeat(64)), fakePhotoBytes, false) }
+    expectReject { FaceBundleCodec.verifyPhotoBinding(bundle.copy(bindApply = BindApply(false, false)), fakePhotoBytes, false) }
+    expectReject { FaceBundleCodec.verifyPhotoBinding(bundle, fakePhotoBytes, true) }
+    check(rejected == 4) { "expected 4 binding rejections, got $rejected" }
+}
+
+private fun testFaceWindowScheduler() {
+    val wins = FaceWindowScheduler.windowsFromRandomList("REC1", listOf(0.5, 1.2, 2.0))
+    check(wins.size == 3 && wins[0].idStr == "REC10" && wins[1].windowM == 1200.0)
+    val trigger = WindowTrigger(wins)
+
+    // Baseline 0 first event crossing + inFlight blocking
+    val w1 = trigger.onDistance(0.5) // exact boundary 500m == 500m
+    check(w1 != null && w1.idStr == "REC10" && trigger.inFlight)
+    check(trigger.onDistance(1.25) == null) { "while inFlight, second window must not pop" }
+    // Non-monotonic ignored
+    check(trigger.onDistance(1.1) == null)
+    // Negative throws
+    var negThrew = false
+    try {
+        trigger.onDistance(-0.1)
+    } catch (_: YunFaceInputException) {
+        negThrew = true
+    }
+    check(negThrew)
+
+    w1!!.compareSuccess = "Y"
+    trigger.inFlight = false
+    // w2 (1200m) was skipped while inFlight; trigger checks incompleteWithin
+    val incomplete = trigger.incompleteWithin(1500)
+    check(incomplete.size == 1 && incomplete[0].idStr == "REC11") { "incompleteWithin should catch skipped window" }
+}
+
+private fun testFaceVerifier() {
+    val payload = FaceVerifier.buildCompareBody("REC_88", "BASE64_NO_WRAP_ABC")
+    val bodyObj = JsonParser.parseString(payload).asJsonObject
+    check(bodyObj.keySet().toList() == listOf("faceBaseData", "recordId"))
+    val redacted = YunCrypto.redactJson(payload)
+    check(!redacted.contains("BASE64_NO_WRAP_ABC")) { "redactJson must mask faceBaseData" }
+
+    // Response parsing
+    check(FaceVerifier.parseCompareResponse("""{"code":200,"data":{"status":"Y","msg":"ok"}}""").isSuccess)
+    check(FaceVerifier.parseCompareResponse("""{"code":200,"data":{"status":"N","msg":"mismatch"}}""").state == "compare_failed")
+    check(FaceVerifier.parseCompareResponse("""{"code":500,"msg":"err"}""").state == "transport_failed")
+
+    // Immediate retry x2 then success
+    var clock = 1000L
+    var calls = 0
+    val verifierOk = FaceVerifier(
+        cfg = VerifierConfig(3, 1000L, 30000L, 3000L),
+        attemptFn = { _, _ ->
+            calls++
+            if (calls <= 2) FaceOutcome("transport_failed", detail = "net") else FaceOutcome("success")
+        },
+        clockMs = { clock },
+        sleepMs = { ms -> clock += ms },
+        deadlineMs = 15000L
+    )
+    val res1 = verifierOk.run(byteArrayOf(1, 2, 3))
+    check(res1.isSuccess && res1.attempts == 3) { "expected success after 2 retries, got $res1" }
+
+    // Terminal compare_failed -> 1 attempt only
+    var cfCalls = 0
+    val verifierCf = FaceVerifier(
+        attemptFn = { _, _ -> cfCalls++; FaceOutcome("compare_failed", msg = "不匹配") },
+        clockMs = { 0L },
+        sleepMs = { }
+    )
+    check(verifierCf.run(byteArrayOf(1)).state == "compare_failed" && cfCalls == 1)
+
+    // Pending phase exhaustion -> 识别超时(3004)
+    var pClock = 0L
+    var pCalls = 0
+    val verifierTimeout = FaceVerifier(
+        cfg = VerifierConfig(2, 100L, 600L, 200L),
+        attemptFn = { _, _ -> pCalls++; FaceOutcome("transport_failed") },
+        clockMs = { pClock },
+        sleepMs = { ms -> pClock += ms }
+    )
+    val resTo = verifierTimeout.run(byteArrayOf(1))
+    check(resTo.state == "transport_failed" && resTo.msg.contains("3004") && pCalls > 3)
+
+    // Late success dropped when deadline passes during attempt
+    var dlClock = 0L
+    val verifierLate = FaceVerifier(
+        attemptFn = { _, _ ->
+            dlClock += 2000L
+            FaceOutcome("success")
+        },
+        clockMs = { dlClock },
+        sleepMs = { ms -> dlClock += ms },
+        deadlineMs = 1500L
+    )
+    check(verifierLate.run(byteArrayOf(1)).state == "expired")
+
+    // Session terminated drops late callback
+    var terminated = false
+    val verifierTerm = FaceVerifier(
+        attemptFn = { _, _ ->
+            terminated = true
+            FaceOutcome("success")
+        },
+        clockMs = { 0L },
+        sleepMs = { },
+        stopSignal = { terminated }
+    )
+    check(verifierTerm.run(byteArrayOf(1)).state == "session_terminated")
+}
+
+private fun testProbeFaceReady() {
+    val homeJsonFaceY = """
+        {"code":200,"data":{"raTargetNum":40,"cralist":[{
+          "id":"193","raName":"大一跑","raType":"T3","raRunArea":"area1","schoolId":"113",
+          "raSingleMileageMin":2.0,"raSingleMileageMax":5.0,"raCadenceMin":120,"raCadenceMax":210,
+          "raDislikes":0,"passPointNum":5,"runFaceStatus":"Y","dayStartTime":"06:30","dayEndTime":"22:00"
+        }]}}
+    """.trimIndent()
+    val rule = ProbeEvaluator.parseHomeTaskRule(homeJsonFaceY)!!
+    val rReady = ProbeEvaluator.evaluateProbe(rule, "Y", null, "14:00", facePipelineReady = true)
+    check(rReady.faceGateLevel == "FACE_PIPELINE_READY" && rReady.canProceedStrict) {
+        "facePipelineReady should unblock when stu=Y: $rReady"
+    }
+    val rN = ProbeEvaluator.evaluateProbe(rule, "N", null, "14:00", facePipelineReady = true)
+    check(rN.faceGateLevel == "BLOCKED_STUDENT_STATUS" && !rN.canProceedStrict) {
+        "stu=N must still block even if local photo is ready"
+    }
+    val rN1 = ProbeEvaluator.evaluateProbe(rule, "N1", null, "14:00", facePipelineReady = true)
+    check(rN1.faceGateLevel == "BLOCKED_STUDENT_STATUS" && !rN1.canProceedStrict) {
+        "stu=N1 must always block"
+    }
+}
+
+private fun testEndToEndFaceDryRunWireChain() {
+    val taskJson = makeSyntheticTasklistJson(pointsCount = 90)
+    val preview = DeformRouteEngine.generateDeformRoute(
+        taskJson,
+        "e2e_face_source.json",
+        DeformConfig(seed = 20261204L, sampleSeconds = 2, exactDistanceM = 2000.0)
+    )
+    val fakeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4)
+    val b64 = YunCrypto.base64NoWrap(fakeJpeg)
+
+    val params = GMNamedCurves.getByName("sm2p256v1")
+    val domain = ECDomainParameters(params.curve, params.g, params.n, params.h)
+    val kpg = ECKeyPairGenerator()
+    kpg.init(ECKeyGenerationParameters(domain, SecureRandom()))
+    val kp = kpg.generateKeyPair()
+    val pubB64 = Base64.toBase64String((kp.public as ECPublicKeyParameters).q.getEncoded(false))
+    val privHex = (kp.private as ECPrivateKeyParameters).d.toString(16).padStart(64, '0')
+
+    fun roundTripServer(plainReqBytes: ByteArray, mockRespJson: String, verify: (String) -> Unit): String {
+        val sm4Key = YunCrypto.generateSm4KeyBase64()
+        val cipherKey = YunCrypto.sm2EncryptBase64(sm4Key, pubB64)
+        val content = YunCrypto.sm4EncryptBase64(plainReqBytes, sm4Key)
+        val serverKey = String(YunCrypto.sm2DecryptBase64(cipherKey, privHex), Charsets.UTF_8)
+        val decoded = YunCrypto.decodeResponse(content, serverKey)
+        verify(decoded)
+        val respEnc = YunCrypto.sm4EncryptBase64(mockRespJson, serverKey)
+        return YunCrypto.decodeResponse(respEnc, sm4Key)
+    }
+
+    val recId = "REC_FACE_E2E"
+    val windows = FaceWindowScheduler.windowsFromRandomList(recId, listOf(0.6, 1.5))
+    val trigger = WindowTrigger(windows)
+    var maxM = 0
+    var faceUploads = 0
+
+    for (row in preview.rows) {
+        maxM = maxOf(maxM, row.runMileage.toInt())
+        val w = trigger.onDistance(row.runMileage / 1000.0)
+        if (w != null) {
+            val outcome = FaceVerifier(
+                cfg = VerifierConfig(1, 0L, 0L, 0L),
+                attemptFn = { bytes, _ ->
+                    val reqBody = FaceVerifier.buildCompareBody(recId, YunCrypto.base64NoWrap(bytes))
+                    val resp = roundTripServer(
+                        reqBody.toByteArray(Charsets.UTF_8),
+                        """{"code":200,"msg":"ok","data":{"status":"Y","msg":"passed"}}"""
+                    ) { decoded ->
+                        val o = JsonParser.parseString(decoded).asJsonObject
+                        check(o.keySet().toList() == listOf("faceBaseData", "recordId"))
+                        check(o.get("recordId").asString == recId)
+                        check(o.get("faceBaseData").asString == b64)
+                    }
+                    faceUploads++
+                    FaceVerifier.parseCompareResponse(resp)
+                },
+                clockMs = { 1000L },
+                sleepMs = { },
+                deadlineMs = 20000L
+            ).run(fakeJpeg)
+            trigger.inFlight = false
+            check(outcome.isSuccess)
+            w.uploadSuccess = "Y"
+            w.compareSuccess = "Y"
+        }
+    }
+    check(faceUploads == 2) { "expected 2 face uploads across 2000m route, got $faceUploads" }
+    check(trigger.incompleteWithin(maxM).isEmpty()) { "all windows within 2000m must be completed" }
+    check(FaceConstants.COMPARE_PATH == "run/appFace/runFaceInfoComparison")
 }
