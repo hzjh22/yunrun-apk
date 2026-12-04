@@ -26,10 +26,12 @@ import com.runlog.data.ConfigValidator;
 import com.runlog.data.Masking;
 import com.runlog.data.RunPlanStore;
 import com.runlog.domain.RunSessionController;
+import com.runlog.face.FaceProfileStore;
 import com.runlog.log.FileLog;
 import com.runlog.network.ApiClient;
 import com.runlog.task.TaskRepository;
 import com.runlog.task.TaskSummary;
+import com.runlog.ui.FaceAnnotatorDialog;
 import com.runlog.ui.TabHostCallbacks;
 import com.runlog.ui.UiTheme;
 import com.runlog.ui.tabs.DataLibraryTab;
@@ -51,10 +53,13 @@ public class MainActivity extends Activity implements TabHostCallbacks {
     private static final int REQUEST_IMPORT_CAPTURE = 2101;
     private static final int REQUEST_IMPORT_HISTORY_TASKS = 2102;
     private static final int REQUEST_IMPORT_FENCE = 2103;
+    private static final int REQUEST_PICK_FACE_PHOTO = 2104;
+    private static final int REQUEST_IMPORT_FACE_JSON = 2105;
 
     private ConfigStore configStore;
     private TaskRepository taskRepository;
     private FileLog fileLog;
+    private FaceProfileStore faceProfileStore;
     private AppConfig config;
     private List<TaskSummary> tasks;
 
@@ -76,6 +81,7 @@ public class MainActivity extends Activity implements TabHostCallbacks {
         super.onCreate(savedInstanceState);
         configStore = new ConfigStore(this);
         fileLog = new FileLog(this);
+        faceProfileStore = new FaceProfileStore(this);
         taskRepository = new TaskRepository(this);
         reloadAll();
 
@@ -85,7 +91,7 @@ public class MainActivity extends Activity implements TabHostCallbacks {
         settingsTab = new SettingsCenterTab(this);
 
         buildShell();
-        fileLog.append("RunLog v2.0 启动，已加载任务 " + tasks.size() + " 条");
+        fileLog.append("RunLog v2.1 启动，已加载任务 " + tasks.size() + " 条");
         switchToTab(TAB_ROUTE);
     }
 
@@ -314,6 +320,21 @@ public class MainActivity extends Activity implements TabHostCallbacks {
         launchPicker("*/*", REQUEST_IMPORT_FENCE);
     }
 
+    @Override
+    public void requestPickFacePhoto() {
+        launchPicker("image/*", REQUEST_PICK_FACE_PHOTO);
+    }
+
+    @Override
+    public void requestImportFaceDetectionJson() {
+        launchPicker("*/*", REQUEST_IMPORT_FACE_JSON);
+    }
+
+    @Override
+    public void openFaceAnnotator() {
+        FaceAnnotatorDialog.show(this);
+    }
+
     private void launchPicker(String mime, int code) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -336,6 +357,10 @@ public class MainActivity extends Activity implements TabHostCallbacks {
             importHistoryOrGeoJson(uri);
         } else if (requestCode == REQUEST_IMPORT_FENCE) {
             importFence(uri);
+        } else if (requestCode == REQUEST_PICK_FACE_PHOTO) {
+            importFacePhoto(uri);
+        } else if (requestCode == REQUEST_IMPORT_FACE_JSON) {
+            importFaceDetectionJson(uri);
         }
     }
 
@@ -405,6 +430,39 @@ public class MainActivity extends Activity implements TabHostCallbacks {
         }
     }
 
+    private void importFacePhoto(Uri uri) {
+        try {
+            String name = displayName(uri);
+            byte[] raw = readUriBytes(uri);
+            faceProfileStore.savePhotoRaw(raw, name);
+            setTopStatus("已载入人像照片：" + name + "，请在画面轻点 5 个关键点", false);
+            fileLog.append("载入人脸照片: " + name + " (" + raw.length + "B)");
+            refreshCurrentTab();
+            openFaceAnnotator();
+        } catch (Exception e) {
+            setTopStatus("载入人脸照片失败：" + e.getMessage(), true);
+            fileLog.append("载入人脸照片失败: " + e.getMessage());
+        }
+    }
+
+    private void importFaceDetectionJson(Uri uri) {
+        try {
+            String name = displayName(uri);
+            String text = readUri(uri);
+            FaceProfileStore.PreparedFaceAsset asset = faceProfileStore.importDetectionJson(text, true);
+            setTopStatus(String.format(
+                    java.util.Locale.US,
+                    "已导入并验证标注 (%s)：压缩 %.1f KB，框宽 %.1f%%",
+                    name, asset.jpegBytes.length / 1024.0, asset.gateResult.widthRatio * 100.0
+            ), false);
+            fileLog.append("导入人脸标注 JSON 成功: " + name + ", compressed=" + asset.jpegBytes.length + "B");
+            refreshCurrentTab();
+        } catch (Exception e) {
+            setTopStatus("导入人脸标注 JSON 失败：" + e.getMessage(), true);
+            fileLog.append("导入人脸标注 JSON 失败: " + e.getMessage());
+        }
+    }
+
     private void ensureProtocolDefaults(AppConfig target) {
         if (blank(target.publicKey)) target.publicKey = AppConfig.DEFAULT_PUBLIC_KEY;
         if (blank(target.cipherKey)) target.cipherKey = AppConfig.DEFAULT_CIPHER_KEY;
@@ -415,15 +473,19 @@ public class MainActivity extends Activity implements TabHostCallbacks {
         }
     }
 
-    private String readUri(Uri uri) throws Exception {
+    private byte[] readUriBytes(Uri uri) throws Exception {
         try (InputStream in = getContentResolver().openInputStream(uri)) {
             if (in == null) throw new IllegalArgumentException("无法读取所选文件");
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int r;
             while ((r = in.read(buf)) >= 0) out.write(buf, 0, r);
-            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+            return out.toByteArray();
         }
+    }
+
+    private String readUri(Uri uri) throws Exception {
+        return new String(readUriBytes(uri), StandardCharsets.UTF_8);
     }
 
     private String displayName(Uri uri) {
@@ -447,4 +509,5 @@ public class MainActivity extends Activity implements TabHostCallbacks {
     @Override public TaskRepository taskRepository() { return taskRepository; }
     @Override public ConfigStore configStore() { return configStore; }
     @Override public FileLog fileLog() { return fileLog; }
+    @Override public FaceProfileStore faceProfileStore() { return faceProfileStore; }
 }

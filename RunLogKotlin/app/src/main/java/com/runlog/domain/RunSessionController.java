@@ -6,6 +6,7 @@ import android.os.Looper;
 import com.runlog.core.crypto.YunCrypto;
 import com.runlog.data.AppConfig;
 import com.runlog.data.RunPlanStore;
+import com.runlog.face.FaceProfileStore;
 import com.runlog.log.FileLog;
 import com.runlog.network.ApiClient;
 import com.runlog.network.RunClient;
@@ -149,6 +150,7 @@ public final class RunSessionController {
             RunPlanStore.LockedRunPlan plan,
             boolean isDryRun,
             FileLog fileLog,
+            FaceProfileStore faceProfileStore,
             Runnable onCompleteUi
     ) {
         if (running) return false;
@@ -173,7 +175,7 @@ public final class RunSessionController {
 
         new Thread(() -> {
             try {
-                RunClient client = new RunClient(configSnapshot);
+                RunClient client = new RunClient(configSnapshot, faceProfileStore);
                 RunClient.RunResult res = client.executePlan(
                         plan,
                         isDryRun,

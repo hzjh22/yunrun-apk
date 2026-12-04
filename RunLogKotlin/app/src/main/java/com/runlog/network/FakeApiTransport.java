@@ -1,6 +1,7 @@
 package com.runlog.network;
 
 import com.runlog.core.crypto.YunCrypto;
+import com.runlog.core.face.FaceConstants;
 
 import org.bouncycastle.asn1.gm.GMNamedCurves;
 import org.bouncycastle.asn1.x9.X9ECParameters;
@@ -48,6 +49,8 @@ public class FakeApiTransport implements ApiTransport {
     private final String fixedSm4KeyB64;
     private final int homeDislikes;
     private final String homeFaceStatus;
+    private final List<Double> dryFaceWindowsKm;
+    private final String dryFaceCompareStatus;
     private final List<CallRecord> records = new ArrayList<>();
 
     public FakeApiTransport(
@@ -56,10 +59,23 @@ public class FakeApiTransport implements ApiTransport {
             int homeDislikes,
             String homeFaceStatus
     ) {
+        this(fixedCipherKeyEncrypted, fixedSm4KeyB64, homeDislikes, homeFaceStatus, Collections.emptyList(), "Y");
+    }
+
+    public FakeApiTransport(
+            String fixedCipherKeyEncrypted,
+            String fixedSm4KeyB64,
+            int homeDislikes,
+            String homeFaceStatus,
+            List<Double> dryFaceWindowsKm,
+            String dryFaceCompareStatus
+    ) {
         this.fixedCipherKeyEncrypted = fixedCipherKeyEncrypted == null ? "" : fixedCipherKeyEncrypted;
         this.fixedSm4KeyB64 = fixedSm4KeyB64 == null ? "" : fixedSm4KeyB64;
         this.homeDislikes = Math.max(0, homeDislikes);
         this.homeFaceStatus = (homeFaceStatus == null || homeFaceStatus.isEmpty()) ? "N" : homeFaceStatus;
+        this.dryFaceWindowsKm = dryFaceWindowsKm == null ? Collections.emptyList() : new ArrayList<>(dryFaceWindowsKm);
+        this.dryFaceCompareStatus = (dryFaceCompareStatus == null || dryFaceCompareStatus.isEmpty()) ? "Y" : dryFaceCompareStatus;
 
         X9ECParameters params = GMNamedCurves.getByName("sm2p256v1");
         ECDomainParameters domain = new ECDomainParameters(params.getCurve(), params.getG(), params.getN(), params.getH());
@@ -140,6 +156,26 @@ public class FakeApiTransport implements ApiTransport {
             if (!obj.optString("sysEdition").startsWith("Android_")) {
                 throw new IllegalStateException("Dry-Run 自检拦截：sysEdition 缺少 Android_ 前缀");
             }
+        } else if (path.endsWith("/run/appFace/runFaceInfoComparison")) {
+            JSONObject obj = new JSONObject(payload);
+            if (obj.length() != 2 || !obj.has("faceBaseData") || !obj.has("recordId")) {
+                throw new IllegalStateException("Dry-Run 自检拦截：人脸比对报文必须且仅含 faceBaseData 与 recordId 两个键");
+            }
+            String rec = obj.optString("recordId", "").trim();
+            String b64 = obj.optString("faceBaseData", "");
+            if (rec.isEmpty() || b64.isEmpty()) {
+                throw new IllegalStateException("Dry-Run 自检拦截：recordId 或 faceBaseData 为空");
+            }
+            if (b64.startsWith("data:image") || b64.contains("\n") || b64.contains("\r")) {
+                throw new IllegalStateException("Dry-Run 自检拦截：faceBaseData 必须为 NO_WRAP Base64 且不含 data:image 前缀");
+            }
+            byte[] jpeg = Base64.decode(b64);
+            if (jpeg.length < 4 || (jpeg[0] & 0xFF) != 0xFF || (jpeg[1] & 0xFF) != 0xD8) {
+                throw new IllegalStateException("Dry-Run 自检拦截：faceBaseData 解码后不是有效 JPEG 头 (0xFF 0xD8)");
+            }
+            if (jpeg.length > FaceConstants.MAX_BYTES) {
+                throw new IllegalStateException("Dry-Run 自检拦截：人脸 JPEG 体积 " + jpeg.length + "B 超过 153600B");
+            }
         }
     }
 
@@ -175,9 +211,19 @@ public class FakeApiTransport implements ApiTransport {
             data.put("recordStartTime", "2026-12-04 12:00:00");
             data.put("id", "DRY_REC_900001");
             data.put("studentId", "DRYRUN001");
-            data.put("faceTime", 0);
-            data.put("randomList", new JSONArray());
+            if ("Y".equalsIgnoreCase(homeFaceStatus) && !dryFaceWindowsKm.isEmpty()) {
+                data.put("faceTime", 15);
+                data.put("randomList", new JSONArray(dryFaceWindowsKm));
+            } else {
+                data.put("faceTime", 0);
+                data.put("randomList", new JSONArray());
+            }
             data.put("canSport", "Y");
+            root.put("data", data);
+        } else if (path.endsWith("/run/appFace/runFaceInfoComparison")) {
+            JSONObject data = new JSONObject();
+            data.put("status", dryFaceCompareStatus);
+            data.put("msg", "Y".equalsIgnoreCase(dryFaceCompareStatus) ? "dry-run 人脸比对通过" : "dry-run 模拟比对未通过");
             root.put("data", data);
         } else if (path.endsWith("/run/isStandard")) {
             JSONObject data = new JSONObject();

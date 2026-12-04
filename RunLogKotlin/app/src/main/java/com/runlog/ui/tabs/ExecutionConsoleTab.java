@@ -22,6 +22,7 @@ import com.runlog.data.ConfigValidationResult;
 import com.runlog.data.ConfigValidator;
 import com.runlog.data.RunPlanStore;
 import com.runlog.domain.RunSessionController;
+import com.runlog.face.FaceProfileStore;
 import com.runlog.network.ApiClient;
 import com.runlog.network.RunClient;
 import com.runlog.network.RunProbeClient;
@@ -110,21 +111,24 @@ public class ExecutionConsoleTab implements RunSessionController.Observer {
             gateBadges.setPadding(0, 0, 0, UiTheme.dp(ctx, 6));
             String taskFace = probeReport.homeRule == null || probeReport.homeRule.runFaceStatus.isEmpty()
                     ? "-" : probeReport.homeRule.runFaceStatus;
-            boolean faceBad = "Y".equals(taskFace);
+            boolean faceY = "Y".equals(taskFace);
+            boolean faceReadyLevel = "FACE_PIPELINE_READY".equals(probeReport.faceGateLevel);
             gateBadges.addView(UiTheme.badge(
                     ctx,
-                    "任务人脸: " + taskFace,
-                    faceBad ? UiTheme.DANGER_SOFT : UiTheme.TEAL_SOFT,
-                    faceBad ? UiTheme.DANGER_DEEP : UiTheme.TEAL_DEEP
+                    faceReadyLevel ? "任务人脸: Y(已备照)" : "任务人脸: " + taskFace,
+                    faceReadyLevel ? UiTheme.AMBER_SOFT : (faceY ? UiTheme.DANGER_SOFT : UiTheme.TEAL_SOFT),
+                    faceReadyLevel ? UiTheme.AMBER_DEEP : (faceY ? UiTheme.DANGER_DEEP : UiTheme.TEAL_DEEP)
             ));
             View sp = new View(ctx);
             gateBadges.addView(sp, new LinearLayout.LayoutParams(UiTheme.dp(ctx, 6), 1));
             String stu = probeReport.faceStudentStatus.isEmpty() ? "-" : probeReport.faceStudentStatus;
+            boolean stuBlocked = "BLOCKED_STUDENT_STATUS".equals(probeReport.faceGateLevel)
+                    || "N1".equals(stu);
             gateBadges.addView(UiTheme.badge(
                     ctx,
                     "学生状态: " + stu,
-                    "N1".equals(stu) ? UiTheme.DANGER_SOFT : UiTheme.PRIMARY_SOFT,
-                    "N1".equals(stu) ? UiTheme.DANGER_DEEP : UiTheme.PRIMARY_DEEP
+                    stuBlocked ? UiTheme.DANGER_SOFT : UiTheme.PRIMARY_SOFT,
+                    stuBlocked ? UiTheme.DANGER_DEEP : UiTheme.PRIMARY_DEEP
             ));
             View sp2 = new View(ctx);
             gateBadges.addView(sp2, new LinearLayout.LayoutParams(UiTheme.dp(ctx, 6), 1));
@@ -152,7 +156,7 @@ public class ExecutionConsoleTab implements RunSessionController.Observer {
                 probeCard.addView(row);
             }
         } else {
-            probeCard.addView(UiTheme.bodyText(ctx, "建议每次真实开跑前先点一次探测，确认当前账号没有触发人脸核验且处于规定跑步时段内。"));
+            probeCard.addView(UiTheme.bodyText(ctx, "建议每次真实开跑前先点一次探测；若任务开启 runFaceStatus=Y，请先在下方完成照片与 5 点标注。"));
         }
 
         Button probeBtn = UiTheme.secondaryBtn(ctx, probing ? "探测中..." : "一键准入探测", v -> runAdmissionProbe());
@@ -161,6 +165,105 @@ public class ExecutionConsoleTab implements RunSessionController.Observer {
         pblp.setMargins(0, UiTheme.dp(ctx, 8), 0, 0);
         probeCard.addView(probeBtn, pblp);
         root.addView(probeCard);
+
+        // 2.5 Face Comparison Configuration Card (Option 1: Manual 5-Point Reuse + Upstream JSON)
+        FaceProfileStore faceStore = host.faceProfileStore();
+        FaceProfileStore.FaceStatusSummary faceStatus = faceStore.inspectStatus();
+        boolean hasPhoto = faceStore.hasPhoto();
+        String faceBadgeText;
+        int faceBadgeBg;
+        int faceBadgeFg;
+        if (!cfg.faceCompareEnabled) {
+            faceBadgeText = "管线已关闭";
+            faceBadgeBg = UiTheme.AMBER_SOFT;
+            faceBadgeFg = UiTheme.AMBER_DEEP;
+        } else if ("READY".equals(faceStatus.state)) {
+            faceBadgeText = String.format(Locale.US, "已就绪 · %.1f KB", faceStatus.compressedBytes / 1024.0);
+            faceBadgeBg = UiTheme.TEAL_SOFT;
+            faceBadgeFg = UiTheme.TEAL_DEEP;
+        } else if ("NEEDS_ANNOTATION".equals(faceStatus.state)) {
+            faceBadgeText = "待标注";
+            faceBadgeBg = UiTheme.AMBER_SOFT;
+            faceBadgeFg = UiTheme.AMBER_DEEP;
+        } else if ("INVALID".equals(faceStatus.state)) {
+            faceBadgeText = "未通过";
+            faceBadgeBg = UiTheme.DANGER_SOFT;
+            faceBadgeFg = UiTheme.DANGER_DEEP;
+        } else {
+            faceBadgeText = "未配置";
+            faceBadgeBg = 0xFFF1F5F9;
+            faceBadgeFg = UiTheme.INK_MUTED;
+        }
+
+        LinearLayout faceCard = UiTheme.card(ctx);
+        faceCard.addView(UiTheme.sectionHeader(
+                ctx,
+                "人脸比对配置 (一次标注缓存复用)",
+                "点选 5 个关键点后本地校验 K() 与 150KB 压缩；仅 runFaceStatus=Y 时自动上传",
+                faceBadgeText,
+                faceBadgeBg,
+                faceBadgeFg
+        ));
+        if (!"EMPTY".equals(faceStatus.state)) {
+            faceCard.addView(UiTheme.bodyText(ctx, String.format(
+                    Locale.US,
+                    "来源：%s ｜ sha256=%s... ｜ 镜像=%s",
+                    faceStatus.displayName,
+                    faceStatus.sha256Short,
+                    faceStatus.mirrored ? "是" : "否"
+            )));
+            if (!faceStatus.dimensionsText.isEmpty() || !faceStatus.gateSummary.isEmpty()) {
+                TextView dimView = UiTheme.bodyText(ctx,
+                        (faceStatus.dimensionsText.isEmpty() ? "" : faceStatus.dimensionsText + " ｜ ")
+                                + faceStatus.gateSummary);
+                dimView.setTextSize(12);
+                dimView.setPadding(0, UiTheme.dp(ctx, 2), 0, UiTheme.dp(ctx, 4));
+                faceCard.addView(dimView);
+            }
+            if (!faceStatus.errorMessage.isEmpty()) {
+                faceCard.addView(UiTheme.banner(
+                        ctx,
+                        "当前照片标注未就绪",
+                        faceStatus.errorMessage,
+                        UiTheme.AMBER_SOFT,
+                        UiTheme.AMBER_DEEP,
+                        0xFFFCD34D
+                ));
+            }
+        } else {
+            faceCard.addView(UiTheme.bodyText(
+                    ctx,
+                    "请选用本人正脸人像照并在 App 内轻点 5 下完成一次标注；需账号已在官方 App 完成采集且审核通过（stu=Y），实际通过率以真机实测为准。"
+            ));
+        }
+
+        LinearLayout fRow1 = new LinearLayout(ctx);
+        fRow1.setOrientation(LinearLayout.HORIZONTAL);
+        fRow1.setPadding(0, UiTheme.dp(ctx, 8), 0, UiTheme.dp(ctx, 6));
+        Button pickPhotoBtn = UiTheme.primaryBtn(ctx, hasPhoto ? "更换照片" : "选照片并标注", v -> host.requestPickFacePhoto());
+        Button editAnnotBtn = UiTheme.secondaryBtn(ctx, "修改标注", v -> host.openFaceAnnotator());
+        editAnnotBtn.setEnabled(hasPhoto);
+        if (!hasPhoto) editAnnotBtn.setAlpha(0.5f);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, -2, 1);
+        flp.setMargins(0, 0, UiTheme.dp(ctx, 6), 0);
+        fRow1.addView(pickPhotoBtn, flp);
+        fRow1.addView(editAnnotBtn, new LinearLayout.LayoutParams(0, -2, 1));
+        faceCard.addView(fRow1);
+
+        LinearLayout fRow2 = new LinearLayout(ctx);
+        fRow2.setOrientation(LinearLayout.HORIZONTAL);
+        Button importJsonBtn = UiTheme.neutralBtn(ctx, "导入上游 JSON", v -> host.requestImportFaceDetectionJson());
+        importJsonBtn.setEnabled(hasPhoto);
+        if (!hasPhoto) importJsonBtn.setAlpha(0.5f);
+        if (hasPhoto) {
+            fRow2.addView(importJsonBtn, flp);
+            Button clearFaceBtn = UiTheme.neutralBtn(ctx, "清除照片", v -> confirmClearFacePhoto());
+            fRow2.addView(clearFaceBtn, new LinearLayout.LayoutParams(0, -2, 1));
+        } else {
+            fRow2.addView(importJsonBtn, new LinearLayout.LayoutParams(-1, -2));
+        }
+        faceCard.addView(fRow2);
+        root.addView(faceCard);
 
         // 3. Execution Controls Card
         LinearLayout ctrlCard = UiTheme.card(ctx);
@@ -178,7 +281,7 @@ public class ExecutionConsoleTab implements RunSessionController.Observer {
                 cfg.dryRunDefault ? "Dry-Run 离线演练已开启（安全）" : "⚠ 真实发送模式已开启",
                 cfg.dryRunDefault
                         ? "使用内置 FakeApiTransport 完成真实 SM2+SM4+gzip 往返校验与 3.6.7 线上字段断言，零网络请求、不建记录。"
-                        : "将连接学校服务器并创建真实跑步记录；开启严格门禁时如遇人脸任务会自动拦截停止。",
+                        : "将连接学校服务器并创建真实跑步记录；开启人脸比对管线时遇到 runFaceStatus=Y 将先做照片预检再启动。",
                 cfg.dryRunDefault ? UiTheme.TEAL_SOFT : UiTheme.DANGER_SOFT,
                 cfg.dryRunDefault ? UiTheme.TEAL_DEEP : UiTheme.DANGER_DEEP,
                 cfg.dryRunDefault ? 0xFF99F6E4 : 0xFFFCA5A5
@@ -202,6 +305,19 @@ public class ExecutionConsoleTab implements RunSessionController.Observer {
         });
         swRow.addView(drySwitch);
         ctrlCard.addView(swRow);
+
+        if (cfg.dryRunDefault) {
+            ctrlCard.addView(UiTheme.switchRow(
+                    ctx,
+                    "Dry-Run 模拟人脸抽检窗口",
+                    "离线演练时模拟 runFaceStatus=Y + randomList，验证照片压缩与加密上传",
+                    cfg.dryRunSimulateFace,
+                    checked -> {
+                        cfg.dryRunSimulateFace = checked;
+                        host.saveConfig("Dry-Run 模拟人脸=" + checked);
+                    }
+            ));
+        }
 
         LinearLayout btnRow = new LinearLayout(ctx);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -322,9 +438,10 @@ public class ExecutionConsoleTab implements RunSessionController.Observer {
 
         final AppConfig snapshot = cfg.copy();
         final RunPlanStore.LockedRunPlan locked = RunPlanStore.get().getLockedPlan();
+        final boolean faceReady = snapshot.faceCompareEnabled && host.faceProfileStore().inspectStatus().ready;
         new Thread(() -> {
             try {
-                ProbeReport report = new RunProbeClient(snapshot).probe(locked);
+                ProbeReport report = new RunProbeClient(snapshot).probe(locked, faceReady);
                 RunPlanStore.get().setProbeReport(report, false);
                 host.fileLog().append("准入探测完成: " + report.summaryText);
                 host.activity().runOnUiThread(() -> {
@@ -342,6 +459,20 @@ public class ExecutionConsoleTab implements RunSessionController.Observer {
                 });
             }
         }).start();
+    }
+
+    private void confirmClearFacePhoto() {
+        new AlertDialog.Builder(host.activity())
+                .setTitle("清除已保存照片与标注")
+                .setMessage("将清除本地缓存的人脸照片与 5 点标注文件；不影响服务器上的已注册人脸。")
+                .setPositiveButton("清除", (d, w) -> {
+                    host.faceProfileStore().clear();
+                    host.fileLog().append("已清除本地人脸照片与标注缓存");
+                    host.setTopStatus("已清除人脸照片与标注", false);
+                    host.refreshCurrentTab();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void handleStartClick() {
@@ -365,6 +496,12 @@ public class ExecutionConsoleTab implements RunSessionController.Observer {
         String probeNote = probe == null
                 ? "⚠ 尚未点击「一键准入探测」（建议先探测）"
                 : probe.summaryText + (probe.canProceedStrict ? "" : "\n⚠ 探测存在阻断项，严格门禁将自动拦截！");
+        FaceProfileStore.FaceStatusSummary faceStatus = host.faceProfileStore().inspectStatus();
+        String faceNote = !cfg.faceCompareEnabled
+                ? "已关闭本地照片管线"
+                : (faceStatus.ready
+                        ? String.format(Locale.US, "已就绪 (%.1f KB, %s)", faceStatus.compressedBytes / 1024.0, faceStatus.displayName)
+                        : "未就绪（若任务启用人脸将在建记录前拦截）");
 
         new AlertDialog.Builder(host.activity())
                 .setTitle("确认开始真实跑步提交？")
@@ -374,6 +511,7 @@ public class ExecutionConsoleTab implements RunSessionController.Observer {
                         + "• 配速 / 步频：" + String.format(Locale.US, "%.2f min/km / %.0f spm",
                         plan.preview.sendPaceMinKm, plan.preview.sendCadenceSpm) + "\n"
                         + "• 指纹：" + plan.preview.shortFingerprint() + "\n"
+                        + "• 人脸配置：" + faceNote + "\n"
                         + "• 准入探测：" + probeNote)
                 .setPositiveButton("确认真实发送", (d, w) -> launchSession(cfg.copy(), plan, false))
                 .setNegativeButton("取消", null)
@@ -386,6 +524,7 @@ public class ExecutionConsoleTab implements RunSessionController.Observer {
                 plan,
                 dry,
                 host.fileLog(),
+                host.faceProfileStore(),
                 () -> {
                     String learned = ApiClient.learnedEdition();
                     if (learned != null && !learned.isEmpty() && !learned.equals(host.config().appEdition)) {

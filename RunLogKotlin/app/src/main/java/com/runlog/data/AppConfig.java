@@ -41,6 +41,8 @@ public class AppConfig {
     public boolean strictIsStandard = true;
     public boolean realTimePacing = true;
     public boolean dryRunDefault = true;
+    public boolean faceCompareEnabled = true;
+    public boolean dryRunSimulateFace = false;
     public int splitCountFallback = 10;
     public double stridesFallback = 0.8;
 
@@ -89,6 +91,8 @@ public class AppConfig {
         out.strictIsStandard = strictIsStandard;
         out.realTimePacing = realTimePacing;
         out.dryRunDefault = dryRunDefault;
+        out.faceCompareEnabled = faceCompareEnabled;
+        out.dryRunSimulateFace = dryRunSimulateFace;
         out.splitCountFallback = splitCountFallback;
         out.stridesFallback = stridesFallback;
 

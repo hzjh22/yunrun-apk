@@ -172,8 +172,18 @@ public class SettingsCenterTab {
         ));
         policyCard.addView(UiTheme.switchRow(
                 ctx,
+                "启用本地照片人脸比对管线",
+                "遇到 runFaceStatus=Y 时使用一次标注缓存的照片自动上传比对；关闭则纯拦截",
+                cfg.faceCompareEnabled,
+                checked -> {
+                    cfg.faceCompareEnabled = checked;
+                    host.saveConfig("本地人脸比对管线=" + checked);
+                }
+        ));
+        policyCard.addView(UiTheme.switchRow(
+                ctx,
                 "严格人脸任务拦截 (止损)",
-                "检测到 runFaceStatus=Y 或学生状态 N1 时禁止开始，避免提交失败记录",
+                "未配置有效照片标注或学生状态 N1 时禁止开始，避免提交失败记录",
                 cfg.strictFaceGate,
                 checked -> {
                     cfg.strictFaceGate = checked;
@@ -508,6 +518,7 @@ public class SettingsCenterTab {
                         RunSessionController.get().requestStop();
                     }
                     host.configStore().clearAll();
+                    host.faceProfileStore().clear();
                     host.taskRepository().clearExtracted();
                     host.fileLog().clear();
                     RunPlanStore.get().clearPlan("");

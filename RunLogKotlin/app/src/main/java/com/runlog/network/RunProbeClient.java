@@ -30,6 +30,10 @@ public class RunProbeClient {
     }
 
     public ProbeReport probe(RunPlanStore.LockedRunPlan lockedPlan) throws Exception {
+        return probe(lockedPlan, false);
+    }
+
+    public ProbeReport probe(RunPlanStore.LockedRunPlan lockedPlan, boolean facePipelineReady) throws Exception {
         JSONObject homeObj = api.postJsonChecked("run/getHomeRunInfo", "", false, config.fixedEnvelope);
         HomeTaskRule rule = ProbeEvaluator.parseHomeTaskRule(homeObj.toString());
 
@@ -48,7 +52,8 @@ public class RunProbeClient {
                 rule,
                 stuStatus,
                 lockedPlan == null ? null : lockedPlan.preview,
-                nowHHmm
+                nowHHmm,
+                facePipelineReady
         );
     }
 }

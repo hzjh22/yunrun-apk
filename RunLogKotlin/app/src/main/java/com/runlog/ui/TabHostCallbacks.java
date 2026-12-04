@@ -4,6 +4,7 @@ import android.app.Activity;
 
 import com.runlog.data.AppConfig;
 import com.runlog.data.ConfigStore;
+import com.runlog.face.FaceProfileStore;
 import com.runlog.log.FileLog;
 import com.runlog.task.TaskRepository;
 import com.runlog.task.TaskSummary;
@@ -31,6 +32,8 @@ public interface TabHostCallbacks {
 
     FileLog fileLog();
 
+    FaceProfileStore faceProfileStore();
+
     void saveConfig(String eventReason);
 
     void reloadAll();
@@ -46,6 +49,12 @@ public interface TabHostCallbacks {
     void requestPickHistoryOrGeoJsonFile();
 
     void requestPickFenceFile();
+
+    void requestPickFacePhoto();
+
+    void requestImportFaceDetectionJson();
+
+    void openFaceAnnotator();
 
     void refreshCurrentTab();
 

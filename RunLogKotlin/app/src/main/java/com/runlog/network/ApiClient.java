@@ -54,20 +54,30 @@ public class ApiClient {
             boolean gzipBody,
             boolean fixedEnvelope
     ) throws Exception {
+        JSONObject obj = postJsonUnchecked(path, plainJson, gzipBody, fixedEnvelope, TIMEOUT_MS, TIMEOUT_MS);
+        int code = obj.optInt("code", -1);
+        if (code != 200) {
+            throw new YunBusinessException(code, obj.optString("msg", ""), obj.toString());
+        }
+        return obj;
+    }
+
+    public JSONObject postJsonUnchecked(
+            String path,
+            String plainJson,
+            boolean gzipBody,
+            boolean fixedEnvelope,
+            int connectTimeoutMs,
+            int readTimeoutMs
+    ) throws Exception {
         byte[] raw = (plainJson == null ? "" : plainJson).getBytes(StandardCharsets.UTF_8);
         byte[] bodyBytes = gzipBody ? YunCrypto.gzipApk(raw) : raw;
-        String text = postEnvelope(path, bodyBytes, false, fixedEnvelope);
-        JSONObject obj;
+        String text = postEnvelope(path, bodyBytes, fixedEnvelope, connectTimeoutMs, readTimeoutMs);
         try {
-            obj = new JSONObject(text);
+            return new JSONObject(text);
         } catch (JSONException e) {
             throw new YunDecodeException("响应不是 JSON 对象: " + YunCrypto.safeSnippet(text, 180), e);
         }
-        int code = obj.optInt("code", -1);
-        if (code != 200) {
-            throw new YunBusinessException(code, obj.optString("msg", ""), text);
-        }
-        return obj;
     }
 
     private String postEnvelope(
@@ -76,10 +86,22 @@ public class ApiClient {
             boolean unusedGzipFlag,
             boolean fixedEnvelope
     ) throws Exception {
+        return postEnvelope(path, plainBytes, fixedEnvelope, TIMEOUT_MS, TIMEOUT_MS);
+    }
+
+    private String postEnvelope(
+            String path,
+            byte[] plainBytes,
+            boolean fixedEnvelope,
+            int connectTimeoutMs,
+            int readTimeoutMs
+    ) throws Exception {
+        int cMs = connectTimeoutMs <= 0 ? TIMEOUT_MS : connectTimeoutMs;
+        int rMs = readTimeoutMs <= 0 ? TIMEOUT_MS : readTimeoutMs;
         String edition = currentEdition();
         String sm4Key = resolveSm4Key(fixedEnvelope);
         String body = buildEnvelopeJson(plainBytes, sm4Key, fixedEnvelope);
-        String first = sendOnce(path, body, edition, sm4Key);
+        String first = sendOnce(path, body, edition, sm4Key, cMs, rMs);
 
         String required = outdatedEdition(first);
         if (required == null) return first;
@@ -96,7 +118,7 @@ public class ApiClient {
 
         String retrySm4Key = resolveSm4Key(fixedEnvelope);
         String retryBody = buildEnvelopeJson(plainBytes, retrySm4Key, fixedEnvelope);
-        String second = sendOnce(path, retryBody, required, retrySm4Key);
+        String second = sendOnce(path, retryBody, required, retrySm4Key, cMs, rMs);
         String stillOutdated = outdatedEdition(second);
         if (stillOutdated != null) {
             throw outdatedFailure(second, stillOutdated);
@@ -144,6 +166,17 @@ public class ApiClient {
     }
 
     private String sendOnce(String path, String body, String appEdition, String sm4KeyB64) throws Exception {
+        return sendOnce(path, body, appEdition, sm4KeyB64, TIMEOUT_MS, TIMEOUT_MS);
+    }
+
+    private String sendOnce(
+            String path,
+            String body,
+            String appEdition,
+            String sm4KeyB64,
+            int connectTimeoutMs,
+            int readTimeoutMs
+    ) throws Exception {
         require(config.schoolHost, "schoolHost");
         require(config.token, "token");
         require(config.deviceId, "deviceId");
@@ -174,7 +207,7 @@ public class ApiClient {
         headers.put("Accept-Encoding", "gzip");
         headers.put("User-Agent", "okhttp/4.9.1");
 
-        ApiTransport.TransportResponse resp = transport.execute(url, body, headers, TIMEOUT_MS, TIMEOUT_MS);
+        ApiTransport.TransportResponse resp = transport.execute(url, body, headers, connectTimeoutMs, readTimeoutMs);
         if (resp.statusCode < 200 || resp.statusCode >= 300) {
             throw new YunHttpStatusException(resp.statusCode, url, YunCrypto.safeSnippet(resp.body, 200));
         }

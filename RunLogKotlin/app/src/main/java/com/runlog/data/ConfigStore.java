@@ -64,6 +64,8 @@ public class ConfigStore {
         config.strictIsStandard = prefs.getBoolean("strict_is_standard", true);
         config.realTimePacing = prefs.getBoolean("real_time_pacing", true);
         config.dryRunDefault = prefs.getBoolean("dry_run_default", true);
+        config.faceCompareEnabled = prefs.getBoolean("face_compare_enabled", true);
+        config.dryRunSimulateFace = prefs.getBoolean("dry_run_simulate_face", false);
         config.splitCountFallback = Math.max(2, prefs.getInt("split_count_fallback", 10));
         config.stridesFallback = Double.longBitsToDouble(
                 prefs.getLong("strides_fallback_bits", Double.doubleToRawLongBits(0.8)));
@@ -120,6 +122,8 @@ public class ConfigStore {
                 .putBoolean("strict_is_standard", config.strictIsStandard)
                 .putBoolean("real_time_pacing", config.realTimePacing)
                 .putBoolean("dry_run_default", config.dryRunDefault)
+                .putBoolean("face_compare_enabled", config.faceCompareEnabled)
+                .putBoolean("dry_run_simulate_face", config.dryRunSimulateFace)
                 .putInt("split_count_fallback", Math.max(2, config.splitCountFallback))
                 .putLong("strides_fallback_bits", Double.doubleToRawLongBits(config.stridesFallback))
                 .putString("route_scheme", nn(config.routeScheme))
