@@ -12,8 +12,8 @@
 |---|---|---|---|---|
 | **Phase 0** | Git 基线保护 + 架构书 + 进度日志 | ✅ 已完成 | `0bc184b` | 已建标签 `backup/v1.1-pre-v2-upgrade` 与分支 `feat/v2-develop-sync-ui-overhaul` |
 | **Phase 1** | `:core` 加密/异常/围栏/Deform/3.6.7投影/准入评估 + 自测 | ✅ 已完成 | `0cb5db6` | `:core:runSelfTest` 全通过；Python↔Kotlin SM2/SM4/gzip 双向互解通过 |
-| **Phase 2** | `:app` 协议/传输/配置/Dry-Run/探测/会话控制器/仓库升级 | ✅ 已完成 | Phase 2 提交 | `:core:runSelfTest` 与 `:app:compileDebugJavaWithJavac` 编译通过 |
-| **Phase 3** | 4 标签页专业工作台 UI 重构 + 离线轨迹画布 + 瘦身 `MainActivity` | 待开始 | — | — |
+| **Phase 2** | `:app` 协议/传输/配置/Dry-Run/探测/会话控制器/仓库升级 | ✅ 已完成 | `0a9185b` | `:core:runSelfTest` 与 `:app:compileDebugJavaWithJavac` 编译通过 |
+| **Phase 3** | 4 标签页专业工作台 UI 重构 + 离线轨迹画布 + 瘦身 `MainActivity` | ✅ 已完成 | Phase 3 提交 | `:core:runSelfTest` + `:app:assembleDebug` 成功生成 `app-debug.apk` (4,675,823 B) |
 | **Phase 4** | 全量验证、跨语言检验、合规扫描、文档同步与产物归档 | 待开始 | — | — |
 
 ---
@@ -57,3 +57,15 @@
   7. 重写 `RunClient.java`（6 阶段执行、`passPointNum` 动态分批、`raSingleMileageMax` 截断、单调时钟真实耗时推进、`isStandard → 尾批 → finish` 结束链）并新增 `RunSessionController.java`。
   8. 增强 `TaskRepository.java` / `TaskSummary.java` / `FileLog.java`（支持 GeoJSON 导入、单条删除、80 行缓存与全局脱敏）。
 - **验证**：`:core:runSelfTest` 通过，`:app:compileDebugJavaWithJavac` `BUILD SUCCESSFUL`。
+
+### Phase 3：Android 4 标签页专业工作台 UI 重构（2026-12-04）
+- **执行操作**：
+  1. 新建 `ui/UiTheme.java` 与 `ui/TabHostCallbacks.java`，统一设计令牌（深海蓝青顶栏 `#0F2933`、科技蓝 `#2563EB`、翡翠青 `#0D9488`、琥珀/珊瑚语义色板及暗色终端 `#0F172A`）。
+  2. 新建 `ui/view/TrajectoryCanvasView.java` 离线硬件加速轨迹画布，支持单指拖动、双指缩放、双击重置视角、自适应比例尺、参考灰虚线、发送蓝实线、围栏半透明绿区及起点/终点/打卡点标记。
+  3. 拆解原 1,676 行巨石 `MainActivity.java`（清除假 `5G 89%`、假 `72%` 环、无效漂移复选框与数据页 5 条限制），重构为 4 个模块化标签页：
+     - `ui/tabs/RouteWorkbenchTab.java`：打表回放 / Deform 合成切换、随机种子/间隔/抽签幅度/里程策略/强度预设/可折叠高级参数、围栏导入、画布预览及 3 行对照表。
+     - `ui/tabs/ExecutionConsoleTab.java`：只读锁定计划卡、一键只读准入探测卡、Dry-Run 演练开关与真实发送二次确认、6 阶段步进与遥测、支持嵌套滑动的暗色实时日志终端。
+     - `ui/tabs/DataLibraryTab.java`：本学期跑步次数实时卡、在线提取/导入/GeoJSON 转换、关键字搜索与 4 维度排序、全量列表展示、单条预览/详情/删除。
+     - `ui/tabs/SettingsCenterTab.java`：配置健康度、登录弹窗内置在线学校目录搜索选择器 (`:9011/api/app/lisshtcool`)、抓包导入、连通性检测、带 token 脱敏保护的编辑表单、6 项协议与安全门禁开关、数据清理及开源声明。
+  4. 同步 `styles.xml` 状态栏色值并移除 `RunClient.java` 过渡兼容桥。
+- **验证**：`:core:runSelfTest` 通过，`:app:assembleDebug` `BUILD SUCCESSFUL`，产出 `app-debug.apk`（4,675,823 字节）。

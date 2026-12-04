@@ -45,31 +45,6 @@ public class RunClient {
         boolean shouldStop();
     }
 
-    public interface ProgressCallback {
-        void onProgress(int percent, String message);
-    }
-
-    public RunResult runTable(String taskJson, ProgressCallback callback, StopCheck stopCheck) throws Exception {
-        com.runlog.core.route.RoutePreviewResult preview = DeformRouteEngine.buildReplayRoute(taskJson, "replay.json");
-        RunPlanStore.LockedRunPlan plan = new RunPlanStore.LockedRunPlan(
-                "REPLAY", "replay.json", "replay.json", preview, "legacy bridge", System.currentTimeMillis()
-        );
-        return executePlan(plan, false, new RunListener() {
-            @Override
-            public void onStage(int stage, int percent, String message) {
-                if (callback != null) callback.onProgress(percent, message);
-            }
-
-            @Override
-            public void onTelemetry(double currentKm, double targetKm, long elapsedSec, int splitCount, String recordId) {
-            }
-
-            @Override
-            public void onLog(String line) {
-            }
-        }, stopCheck);
-    }
-
     public static final class RunResult {
         public final String recordId;
         public final int splitCount;
