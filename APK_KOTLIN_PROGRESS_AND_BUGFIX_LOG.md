@@ -114,3 +114,13 @@ gradle :app:assembleDebug
 - 提交前继续运行敏感信息扫描，避免账号、Token、抓包、私钥、APK、真实轨迹数据进入仓库。
 - 发布 APK 时使用自己的签名文件，签名文件不要提交。
 - Issue 和 PR 不要附带真实抓包文件或完整日志。
+
+## 2026-12-04 v2.0 升级（同步上游 develop + 3.6.7 协议对齐 + 4 标签页重构）
+
+为对齐 `Zirconium233/yunForNewVersion@develop`（`15aed08`）与官方 `3.6.7` 协议并替换旧版单一页面，已完成 v2.0 架构与代码升级：
+
+- **Git 基线保护**：保留 `main @ 5197c32` 并创建标签 `backup/v1.1-pre-v2-upgrade`，开发提交位于分支 `feat/v2-develop-sync-ui-overhaul`。
+- **`:core` 纯 Kotlin 核心引擎**：新增 `YunCrypto`（每请求随机 SM4 + SM2 `0x04||C1||C3||C2`、APK `gzipApk`、三形态解码、脱敏；使用 BouncyCastle Base64 兼容 minSdk 23）、`DeformRouteEngine`、`RouteFenceValidator`、`WirePayloadProjector`（修复 `time`→`times`、`StepNumber`/`runSteps` 点列派生、3.6.7 `isRunMock`、`b/c=null`、`remake="0|{}"` 与空 `manageList` 省略）及 `ProbeEvaluator`。
+- **`:app` 协议与执行链**：接入 `ApiTransport`/`FakeApiTransport` 离线 Dry-Run 假传输、3.6.7 11 项请求头（含 `sysVersion`）与 `CookieManager`、保留 `code=911` 自动适配、`SchoolDirectoryClient`（`:9011/api/app/lisshtcool`）、`RunProbeClient` 只读准入探测、`RunClient` 6 阶段执行与 `isStandard → 尾批 → finish` 链、`RunPlanStore`「预览锁定发送」及 `RunSessionController`。
+- **UI 工作台重构**：拆解 `MainActivity.java` 并移除硬编码假状态，重构为 `路线` / `执行` / `数据` / `配置` 4 标签页专业工作台与离线可缩放矢量轨迹画布 `TrajectoryCanvasView`。
+- **详细设计与进度记录**：见 [UPGRADE_ARCHITECTURE_V2.md](UPGRADE_ARCHITECTURE_V2.md) 与 [UPGRADE_PROGRESS_LOG.md](UPGRADE_PROGRESS_LOG.md)。

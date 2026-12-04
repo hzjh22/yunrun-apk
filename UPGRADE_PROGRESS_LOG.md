@@ -13,8 +13,8 @@
 | **Phase 0** | Git 基线保护 + 架构书 + 进度日志 | ✅ 已完成 | `0bc184b` | 已建标签 `backup/v1.1-pre-v2-upgrade` 与分支 `feat/v2-develop-sync-ui-overhaul` |
 | **Phase 1** | `:core` 加密/异常/围栏/Deform/3.6.7投影/准入评估 + 自测 | ✅ 已完成 | `0cb5db6` | `:core:runSelfTest` 全通过；Python↔Kotlin SM2/SM4/gzip 双向互解通过 |
 | **Phase 2** | `:app` 协议/传输/配置/Dry-Run/探测/会话控制器/仓库升级 | ✅ 已完成 | `0a9185b` | `:core:runSelfTest` 与 `:app:compileDebugJavaWithJavac` 编译通过 |
-| **Phase 3** | 4 标签页专业工作台 UI 重构 + 离线轨迹画布 + 瘦身 `MainActivity` | ✅ 已完成 | Phase 3 提交 | `:core:runSelfTest` + `:app:assembleDebug` 成功生成 `app-debug.apk` (4,675,823 B) |
-| **Phase 4** | 全量验证、跨语言检验、合规扫描、文档同步与产物归档 | 待开始 | — | — |
+| **Phase 3** | 4 标签页专业工作台 UI 重构 + 离线轨迹画布 + 瘦身 `MainActivity` | ✅ 已完成 | `a4a7175` | `:core:runSelfTest` + `:app:assembleDebug` 成功生成 `app-debug.apk` |
+| **Phase 4** | 全量验证、跨语言检验、合规扫描、文档同步与产物归档 | ✅ 已完成 | Phase 4 提交 | 6 阶段端到端测试通过；开源合规扫描 0 命中；外置 APK 归档校验完成 |
 
 ---
 
@@ -69,3 +69,14 @@
      - `ui/tabs/SettingsCenterTab.java`：配置健康度、登录弹窗内置在线学校目录搜索选择器 (`:9011/api/app/lisshtcool`)、抓包导入、连通性检测、带 token 脱敏保护的编辑表单、6 项协议与安全门禁开关、数据清理及开源声明。
   4. 同步 `styles.xml` 状态栏色值并移除 `RunClient.java` 过渡兼容桥。
 - **验证**：`:core:runSelfTest` 通过，`:app:assembleDebug` `BUILD SUCCESSFUL`，产出 `app-debug.apk`（4,675,823 字节）。
+
+### Phase 4：全量回归验证、开源合规扫描与产物归档（2026-12-04）
+- **执行操作**：
+  1. 在 `SelfTest.kt` 增补 `testEndToEndDryRunWireChain()`，完成 Deform 生成 → 6 阶段（`getHomeRunInfo` → `getRlStatus` → `start` → `splitPointCheating` gzip/SM4/SM2 往返 → `isStandard` → 尾批 → `finish`）全链路离线端到端检验。
+  2. 执行 `:core:runSelfTest`（输出 `RunLog Kotlin selftest passed`）与 `:app:assembleDebug`（`BUILD SUCCESSFUL`, `GRADLE_EXIT=0`）。
+  3. 对 `yunrun-apk` 执行开源敏感信息与仓库卫生扫描：`SENSITIVE_HITS=0`，`main` 分支保持在 `5197c32`，`backup/v1.1-pre-v2-upgrade` 指向 `5197c32`，无 `.apk` / `local.properties` / `config.ini` 进入跟踪。
+  4. 同步更新 `README.md` 与 `APK_KOTLIN_PROGRESS_AND_BUGFIX_LOG.md`。
+  5. 归档产物至仓库外目录 `E:\yunForNewVersion-master\yunForNewVersion-master\APK_输出\RunLog-v2.0-develop-sync.apk`：
+     - **大小**：`4,675,823` 字节
+     - **SHA-256**：`809BF1D42FB16ABBA3C1592A0D8AD2A678DFD7B1A0D6E01C199B458B370C1BE0`
+- **回滚命令**：`git checkout main` 或 `git reset --hard backup/v1.1-pre-v2-upgrade`。

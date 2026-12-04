@@ -36,6 +36,7 @@ fun main() {
     testDeformEngine()
     testWireProjector()
     testProbeAndIsStandard()
+    testEndToEndDryRunWireChain()
     println("RunLog Kotlin selftest passed")
 }
 
@@ -329,4 +330,102 @@ private fun testProbeAndIsStandard() {
 
     val vOk = ProbeEvaluator.evaluateIsStandard("""{"code":200,"data":{"isStandard":"Y","isCheat":"N","msg":"ok","url":"http://img","list":[{"isStandard":"Y"}]}}""")
     check(vOk.approved && vOk.listCount == 1) { "valid isStandard=Y with non-empty url/list must pass" }
+}
+
+private fun testEndToEndDryRunWireChain() {
+    val taskJson = makeSyntheticTasklistJson(pointsCount = 90)
+    val preview = DeformRouteEngine.generateDeformRoute(
+        taskJson,
+        "e2e_source.json",
+        DeformConfig(seed = 20261204L, sampleSeconds = 2, exactDistanceM = 2400.0)
+    )
+    check(preview.rows.size > 70) { "expected > 70 points for 2400m route, got ${preview.rows.size}" }
+
+    val params = GMNamedCurves.getByName("sm2p256v1")
+    val domain = ECDomainParameters(params.curve, params.g, params.n, params.h)
+    val kpg = ECKeyPairGenerator()
+    kpg.init(ECKeyGenerationParameters(domain, SecureRandom()))
+    val kp = kpg.generateKeyPair()
+    val pubB64 = Base64.toBase64String((kp.public as ECPublicKeyParameters).q.getEncoded(false))
+    val privHex = (kp.private as ECPrivateKeyParameters).d.toString(16).padStart(64, '0')
+
+    fun roundTripServer(plainReqBytes: ByteArray, mockRespJson: String, onPlainDecoded: (String) -> Unit): String {
+        val sm4Key = YunCrypto.generateSm4KeyBase64()
+        val cipherKey = YunCrypto.sm2EncryptBase64(sm4Key, pubB64)
+        val content = YunCrypto.sm4EncryptBase64(plainReqBytes, sm4Key)
+        // Server side decrypt
+        val serverKey = String(YunCrypto.sm2DecryptBase64(cipherKey, privHex), Charsets.UTF_8)
+        check(serverKey == sm4Key) { "server SM2 decrypt key mismatch" }
+        val decodedReq = YunCrypto.decodeResponse(content, serverKey)
+        onPlainDecoded(decodedReq)
+        val respEnc = YunCrypto.sm4EncryptBase64(mockRespJson, serverKey)
+        return YunCrypto.decodeResponse(respEnc, sm4Key)
+    }
+
+    // Stage 1: getHomeRunInfo + getRlStatus
+    val homeResp = roundTripServer(
+        ByteArray(0),
+        """{"code":200,"data":{"raTargetNum":40,"cralist":[{"id":"195","raName":"模拟无脸跑","raType":"T3","raRunArea":"AREA_1","schoolId":"113","raSingleMileageMin":1.0,"raSingleMileageMax":5.0,"raCadenceMin":110,"raCadenceMax":230,"raDislikes":0,"passPointNum":5,"runFaceStatus":"N","dayStartTime":"06:30","dayEndTime":"22:00"}]}}"""
+    ) {}
+    val rule = ProbeEvaluator.parseHomeTaskRule(homeResp)!!
+    val batchSize = WirePayloadProjector.computeUploadBatchSize(rule.passPointNum, 10)
+    check(batchSize == 61) { "expected passPointNum=5 -> batchSize=61, got $batchSize" }
+
+    val rlResp = roundTripServer("""{"raRunArea":"AREA_1"}""".toByteArray(), """{"code":200,"data":{"runFaceStudentStatus":"Y"}}""") { req ->
+        check(JsonParser.parseString(req).asJsonObject.get("raRunArea").asString == "AREA_1")
+    }
+    check(ProbeEvaluator.parseFaceStudentStatus(rlResp) == "Y")
+
+    // Stage 2: run/start
+    val startReq = WirePayloadProjector.buildStartJson(rule.raRunArea, rule.raType, rule.id)
+    val startResp = roundTripServer(
+        startReq.toByteArray(),
+        """{"code":200,"data":{"id":"REC_E2E_1","recordStartTime":"2026-12-04 16:00:00","studentId":"STU_E2E","canSport":"Y","faceTime":0,"randomList":[]}}"""
+    ) { req ->
+        val obj = JsonParser.parseString(req).asJsonObject
+        check(obj.get("raId").asString == "195" && obj.get("raType").asString == "T3")
+    }
+    val startData = JsonParser.parseString(startResp).asJsonObject.getAsJsonObject("data")
+    val recId = startData.get("id").asString
+
+    // Stage 3 & 5: split batches (with gzipApk) + tail batch
+    val rows = preview.rows
+    val splitBatch = rows.subList(0, batchSize)
+    val splitJson = WirePayloadProjector.buildSplitJson(recId, "STU_E2E", "113", splitBatch, 0.8)
+    roundTripServer(YunCrypto.gzipApk(splitJson.toByteArray()), """{"code":200,"msg":"ok","data":null}""") { req ->
+        val obj = JsonParser.parseString(req).asJsonObject
+        check(obj.has("times") && !obj.has("time")) { "split must use times and not time" }
+        check(obj.has("b") && obj.get("b").isJsonNull && obj.has("c") && obj.get("c").isJsonNull)
+        val pt = obj.getAsJsonArray("cardPointList")[0].asJsonObject
+        check(pt.get("isRunMock").asString == "0" && !pt.has("isMock"))
+    }
+
+    // Stage 4 & 6: isStandard -> tail -> finish
+    val p1Json = WirePayloadProjector.buildFinishJson(
+        preview.sendLengthKm, preview.sendCadenceSpm, preview.sendPaceMinKm, 0,
+        emptyList(), rule.raRunArea, rule.id, rule.raType, recId, preview.durationSeconds,
+        "2026-12-04 16:00:00", "Pixel(8)", "15", "3.6.7"
+    )
+    val stdResp = roundTripServer(
+        p1Json.toByteArray(),
+        """{"code":200,"data":{"isStandard":"Y","isCheat":"N","msg":"达标","url":null,"list":[]}}"""
+    ) { req ->
+        val obj = JsonParser.parseString(req).asJsonObject
+        check(obj.get("remake").asString == "0|{}" && obj.get("sysEdition").asString == "Android_15")
+        check(!obj.has("manageList"))
+    }
+    check(ProbeEvaluator.evaluateIsStandard(stdResp).approved)
+
+    val tailBatch = rows.subList(batchSize, rows.size)
+    if (tailBatch.size >= 2) {
+        val tailJson = WirePayloadProjector.buildSplitJson(recId, "STU_E2E", "113", tailBatch, 0.8)
+        roundTripServer(YunCrypto.gzipApk(tailJson.toByteArray()), """{"code":200,"msg":"ok","data":null}""") { req ->
+            check(JsonParser.parseString(req).asJsonObject.get("times").asLong > 0)
+        }
+    }
+
+    val finishResp = roundTripServer(p1Json.toByteArray(), """{"code":200,"msg":"操作成功","data":null}""") { req ->
+        check(JsonParser.parseString(req).asJsonObject.get("remake").asString == "0|{}")
+    }
+    check(JsonParser.parseString(finishResp).asJsonObject.get("code").asInt == 200)
 }
