@@ -17,6 +17,15 @@ https://github.com/hzjh22/yunrun-apk/releases
 > **请下载最新版本。** 服务端会定期提高最低版本要求，旧版本会报
 > `code=911 当前版本过低，请升级！` 而无法读取数据。
 
+## v2.1 更新亮点
+
+- **4 标签页工作台 + 离线轨迹画布**：将旧版单页重构为 `路线` / `执行` / `数据` / `配置` 四页；内置离线双指缩放矢量画布、参考线/发送线/围栏可视化对照与暗色脱敏实时日志终端。
+- **3.6.7 协议与载荷全量对齐**：修复 `time` → `times`、`StepNumber` 与 `runSteps` 真实点列派生、`UpPointModel` 9 字段（含 `isRunMock`、`ts`）、显式 `b/c = null`、`remake = "0|{}"` 与空 `manageList` 省略；默认每请求随机大写 UUID 与每请求随机 SM4+SM2 信封，并支持 `run/isStandard → 尾批 → run/finish` 结束链、`passPointNum` 动态分批及里程上限插值截断。
+- **Deform 二维轨迹合成 &「预览锁定发送」**：纯 Kotlin 离线移植上游 `deform` 算法（5.5m 重采样 + 法向 OU 游走 + 二维漂移 + 衰减跳变 + 里程/配速/步频 ±10% 抽签）与 GeoJSON 单环围栏校验；执行页严格只发送路线页已锁定通过的预览计划。
+- **轻量化人脸比对子系统（方案 1）**：支持在 App 内选照片后**轻点 5 下**完成关键点标注（支持拖框/圆点微调、镜像翻转与一次缓存复用），本地执行官方 `K()` 取景门与 EXIF/720px/≤150KB 阶梯压缩，在 `randomList` 触发窗口与 `faceTime + 4s` 预算内走完整重试/轮询状态机；同时兼容导入与导出上游 `Detection JSON`。
+- **历史数据与准入探测完善**：历史提取过滤 `remake="1"` / `isQualified!=1` 判废记录并统一保留 `{"code":200,"data":...}` 外层，数据解析改用标准 JSON 解析（免疫字段顺序与引号数字），正确识别 `runFaceStatus=null` 无需人脸抽检，并彻底移除残留的 `cleaned_json/` 示例文件。
+- **离线 Dry-Run 演练**：默认开启 `FakeApiTransport` 离线假传输（真实 SM2+SM4+gzip 加解密与字段不变量断言），并支持勾选模拟人脸抽检窗口进行零联网全流程演练。
+
 ## 功能（v2.0 / v2.1 升级）
 
 - **路线工作台（Tab 1）**：支持「方案 1 · 打表回放（单表锁定）」与「方案 2 · Deform 轨迹合成」（5.5m 弧长重采样 + 法向 OU 游走 + 二维漂移 + 衰减跳变 + 长度校准 + 里程/配速/步频 ±10% 抽签、等时间/等里程三向自洽、里程区间最多 5 次重抽、可选 GeoJSON 单环围栏校验）；内置离线双指缩放矢量画布与参考/发送三行对比表。
@@ -97,9 +106,11 @@ RunLogKotlin/      Android App 主工程
 ## 文档
 
 ```text
-OPEN_SOURCE_PROJECT_STRUCTURE.md  开源版完整结构说明书
-RUNLOG_USER_GUIDE_README.md       软件操作说明书草稿
-APK_KOTLIN_PROGRESS_AND_BUGFIX_LOG.md  重构进度与问题记录
+UPGRADE_ARCHITECTURE_V2.md              v2.0/v2.1 架构改进书
+UPGRADE_PROGRESS_LOG.md                 v2.0/v2.1 改造进度与验证日志
+RUNLOG_USER_GUIDE_README.md             v2.1 软件操作说明书
+OPEN_SOURCE_PROJECT_STRUCTURE.md        开源版完整结构说明书
+APK_KOTLIN_PROGRESS_AND_BUGFIX_LOG.md   历史重构与问题修复记录
 ```
 
 主要源码：
@@ -153,11 +164,11 @@ RunLogKotlin/app/build/outputs/apk/debug/app-debug.apk
 
 ## 使用注意
 
-1. **登录时校名必须输入中文**，例如「安徽新华学院」。输入拼音会报「未找到学校」——
-   程序是拿输入的名字去学校列表里做字面匹配。
-2. **必须关闭代理 / VPN**。若使用 Clash 等 fake-ip 模式的分流代理，域名会被解析成
-   `198.18.x.x` 保留网段，导致 `ConnectException: Failed to connect to .../198.18.0.139:8000`。
-3. Debug 签名的 APK 仅适合本地测试，正式分发请用自己的 release keystore 重新签名。
+1. **建议先用 Dry-Run 离线演练验证流程**：v2.1 默认开启 `Dry-Run`，不连接学校服务器也不创建跑步记录，可用于检验轨迹生成、围栏与照片压缩标注链路。
+2. **登录时校名必须输入中文**，例如「安徽新华学院」（也可直接在登录弹窗中使用 `:9011` 在线学校目录搜索选择）。输入拼音会报「未找到学校」。
+3. **必须关闭代理 / VPN**。若使用 Clash 等 fake-ip 模式的分流代理，域名会被解析成 `198.18.x.x` 保留网段，导致 `ConnectException: Failed to connect to .../198.18.0.139:8000`。
+4. **人脸比对前提**：账号须已在官方 App 完成首次注册与审核（`runFaceStudentStatus=Y`）；服务端比对阈值与静图风控在云端，实际通过率需以真机实测为准（本工具不提供 `runFaceInfo` 自动注册）。
+5. Debug 签名的 APK 仅适合本地测试，正式分发请用自己的 release keystore 重新签名。
 
 ## 开源版变更
 

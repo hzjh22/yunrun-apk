@@ -1,216 +1,92 @@
 # RunLog 开源版项目结构说明书
 
-更新时间：2026-06-29
+更新时间：2026-12-04（v2.1）
 
-开源地址：
+开源地址：`https://github.com/hzjh22/yunrun-apk`
 
-```text
-https://github.com/hzjh22/yunrun-apk
-```
+---
 
 ## 1. 开源版定位
 
-RunLog 开源版是 Android 原生跑步数据管理与运行测试工具，主要用于学习、研究和个人测试。
+RunLog 开源版是 Android 原生跑步数据管理与运行测试工作台，采用 Kotlin（`:core`）+ Java（`:app`）分层结构，覆盖 `com.yunzhi.tiyu` `3.6.7` 通信协议、二维轨迹形变合成、只读准入探测、离线 `Dry-Run` 与轻量化人脸比对能力，仅用于学习、研究与个人测试。
 
-开源版已经移除旧私有访问控制、设备绑定、签名校验、远程公告和所有私有部署内容。App 公告页固定显示本地开源免费声明：
+软件内置本地开源免费声明，无任何私有服务或远程校验依赖。
 
-```text
-本软件完全免费，如果你付费了说明你被骗了。
-感觉软件好用的话请点击一个 Star，谢谢。
-开源地址：https://github.com/hzjh22/yunrun-apk
-```
+---
 
-## 2. 根目录结构
+## 2. 仓库根目录结构
 
 ```text
-yunrun/
-├── README.md
-├── RUNLOG_USER_GUIDE_README.md
-├── OPEN_SOURCE_PROJECT_STRUCTURE.md
-├── APK_KOTLIN_PROGRESS_AND_BUGFIX_LOG.md
+yunrun-apk/
+├── README.md                              GitHub 首页说明与构建指南
+├── RUNLOG_USER_GUIDE_README.md            v2.1 软件操作说明书
+├── OPEN_SOURCE_PROJECT_STRUCTURE.md       开源版完整结构说明书（本文件）
+├── UPGRADE_ARCHITECTURE_V2.md             v2.0 / v2.1 架构改进书
+├── UPGRADE_PROGRESS_LOG.md                改造进度与验证日志
+├── APK_KOTLIN_PROGRESS_AND_BUGFIX_LOG.md  历史重构与缺陷修复记录
 ├── KOTLIN_REFACTOR_FRAMEWORK_AND_CLEANUP.md
-├── RunLogKotlin/
-│   ├── app/
-│   ├── core/
-│   ├── tools/
+├── RunLogKotlin/                          Gradle 多模块 Android 主工程
+│   ├── app/                               Android 客户端模块（:app）
+│   ├── core/                              纯 JVM Kotlin 核心引擎与自测（:core）
+│   ├── tools/                             辅助校验脚本
 │   ├── build.gradle
 │   ├── gradle.properties
 │   └── settings.gradle
-└── 旧/
-    └── APK_DEPLOY_FRAMEWORK_FUNCTION_SPEC.md
+└── 旧/                                    已净化的历史说明归档
 ```
 
-说明：
+---
 
-- `RunLogKotlin/` 是 Android 主工程。
-- `README.md` 是 GitHub 首页说明。
-- `RUNLOG_USER_GUIDE_README.md` 是软件使用说明书草稿，可继续补充截图和发行说明。
-- `OPEN_SOURCE_PROJECT_STRUCTURE.md` 是开源结构说明书。
-- `APK_KOTLIN_PROGRESS_AND_BUGFIX_LOG.md` 是已净化的迁移进度记录。
-- `旧/` 只保留不含私有服务内容的历史结构说明。
+## 3. 核心模块划分
 
-## 3. Android 工程结构
+### 3.1 `:core`（`RunLogKotlin/core/src/main/kotlin/com/runlog/core/`）
 
-```text
-RunLogKotlin/
-├── app/
-│   ├── build.gradle
-│   └── src/main/
-│       ├── AndroidManifest.xml
-│       ├── assets_runtime/
-│       ├── java/com/runlog/
-│       └── res/
-├── core/
-│   ├── build.gradle
-│   └── src/
-├── tools/
-│   └── SelfTest.java
-├── build.gradle
-├── gradle.properties
-└── settings.gradle
-```
+纯 JVM 17 Kotlin 库（无 `android.*` 依赖），支撑所有密码学、几何算法、协议投影与状态机，并通过 `:core:runSelfTest`（`core/src/testlike/kotlin/com/runlog/selftest/SelfTest.kt`）独立运行离线单元测试：
 
-## 4. App 源码模块
+- `crypto/YunCrypto.kt`：MD5 请求签名、随机 16B SM4、SM2 `0x04||C1||C3||C2`、APK `1f8b08000000000000ff` 确定性 gzip 容器、三形态统一解码、SHA-256 与敏感字段日志脱敏（全量使用 BouncyCastle Base64 兼容 Android `minSdk 23`）。
+- `route/DeformRouteEngine.kt` & `RouteFenceValidator.kt`：`deform` 二维形变合成引擎（5.5m 重采样 + 法向 OU + 二维漂移 + 泊松跳变 + 长度校准 + 三向自洽）、打表回放预览与 GeoJSON 单环围栏校验。
+- `protocol/WirePayloadProjector.kt`：3.6.7 `UpPointModel`（9 字段含 `isRunMock`、`ts`）、`UpPointsModel`（15 字段含 `times` 与显式 `b/c=null`）、点列步数派生、`isStandard/finish` `P1`（`remake="0|{}"`、空 `manageList` 省略）、`passPointNum` 批次阈值及里程上限截断。
+- `protocol/ProbeEvaluator.kt` & `YunExceptions.kt`：`:9011` 学校目录解析、`getHomeRunInfo` + `getRlStatus` 准入评估（含 `runFaceStatus=null` 识别）、每日时段窗检查、`isStandard`/`isCheat` 裁决及分层异常定义。
+- `face/FaceModels.kt`、`FaceQualityGate.kt`、`FaceWindowScheduler.kt`、`FaceVerifier.kt`：上游兼容检测 JSON 编解码与 `source_sha256`/`bind_apply` 绑定、官方 `K()` 取景质量门、逐点 `randomList` 距离窗口调度与 `faceTime+4s` 超时状态机。
+- `AppConfig.kt`、`Masking.kt`、`PcapTextParser.kt`、`SignUtils.kt`、`TaskSummary.kt`：基础配置校验、抓包提取与 JSON 任务摘要解析。
 
-源码目录：
+### 3.2 `:app`（`RunLogKotlin/app/src/main/java/com/runlog/`）
 
-```text
-RunLogKotlin/app/src/main/java/com/runlog
-```
+Android UI、存储、图像处理与网络执行运行时（`minSdk 23`, `targetSdk 36`, `versionCode 4`, `versionName "2.1"`）：
 
-模块说明：
+- `MainActivity.java`：瘦身壳 Activity（底部 4 标签页导航、文件选择器与系统窗口适配）。
+- `ui/` & `ui/tabs/` & `ui/view/`：
+  - `UiTheme.java`、`TabHostCallbacks.java`、`FaceAnnotatorDialog.java`
+  - `RouteWorkbenchTab.java`、`ExecutionConsoleTab.java`、`DataLibraryTab.java`、`SettingsCenterTab.java`
+  - `TrajectoryCanvasView.java`、`FaceAnnotatorView.java`
+- `domain/RunSessionController.java`：单实例会话控制器，维护 6 阶段进度、遥测与 2,000 行脱敏日志环形缓存。
+- `face/FaceImageProcessor.java` & `FaceProfileStore.java`：API 23 安全 EXIF 摆正、镜像、720px/150KB 质量阶梯压缩及 App 私有照片/标注复用缓存。
+- `data/`：`AppConfig.java`、`ConfigStore.java`、`RunPlanStore.java` 等。
+- `network/`：`ApiTransport.java`、`HttpApiTransport.java`、`FakeApiTransport.java`、`ApiClient.java`、`LoginClient.java`、`SchoolDirectoryClient.java`、`RunProbeClient.java`、`RunClient.java`、`HistoryClient.java`、`NoticeClient.java`。
+- `task/`、`capture/`、`crypto/`、`log/`：SQLite 任务仓库（统一 `{"code":200,"data":...}` 规范入库与指纹合并）、PCAPdroid 解析、加密薄委托与脱敏文件日志。
 
-```text
-MainActivity.java
-  App 主界面和页面调度。负责首页、数据页、我的中心、公告页、运行进度、配置检测和用户操作入口。
+---
 
-capture/
-  手动导入 PCAPdroid 文本后的配置解析逻辑。
+## 4. 数据存储与开源红线
 
-crypto/
-  SM4、MD5 请求签名和接口加解密辅助逻辑。
+App 运行时数据仅保存在设备私有目录（`SharedPreferences`、`SQLite`、文件日志及 `filesDir/face/`），**仓库中不包含也不提交任何以下内容**：
 
-data/
-  AppConfig、配置读写、配置校验、候选配置模型和敏感字段脱敏。
+- 真实账号、密码、Token、`deviceId`、`uuid`；
+- 抓包原文（`HAR` / `PCAP` / `PCAPNG` / TXT）；
+- 真实历史跑步轨迹 JSON（已移除旧 `cleaned_json/`）；
+- 个人人像照、人脸 Base64 或标注结果；
+- `*.apk` / `*.keystore` / `*.jks` / `local.properties`。
 
-log/
-  App 私有目录下的日志文件写入、清理和最近日志读取。
+---
 
-network/
-  登录刷新 Token、在线历史数据提取、跑步提交、基础 API 客户端、本地公告模型。
+## 5. 本地构建
 
-task/
-  SQLite 历史数据存储、重复数据合并、任务摘要、随机/指定选择、出现次数和使用次数统计。
-```
-
-## 5. 资源目录
-
-```text
-RunLogKotlin/app/src/main/res/
-├── mipmap-*/             App 图标
-├── values/               字符串和样式
-└── xml/
-    └── network_security_config.xml
-```
-
-当前网络安全配置只保留 `sports.aiyyd.com` 明文访问例外，用于业务接口兼容。
-
-```text
-RunLogKotlin/app/src/main/assets_runtime/
-```
-
-`assets_runtime` 保留空占位，不内置真实历史跑步 JSON。
-
-## 6. 数据存储
-
-App 运行数据保存在 Android App 私有目录：
-
-- 配置：`SharedPreferences`
-- 日志：App 私有文件目录
-- 历史跑步数据：SQLite
-- 导入后的任务 JSON：App 私有目录或 SQLite 管理
-
-仓库不保存：
-
-- 真实账号、密码、Token、deviceId、uuid。
-- 抓包文件、HAR、PCAP、PCAPNG。
-- 真实历史跑步轨迹 JSON。
-- APK、AAB、签名证书、keystore、密钥。
-- 反编译输出、构建缓存、日志和本地数据库。
-
-## 7. 核心流程
-
-### 7.1 配置获取
-
-支持两种方式：
-
-- 账号密码登录刷新 Token。
-- 手动导入抓包文本提取请求头配置。
-
-配置保存前会做完整性检测，不完整时保存为草稿，避免直接运行。
-
-### 7.2 历史数据获取
-
-支持两种方式：
-
-- 手动导入历史 JSON/TXT。
-- 在线提取历史跑步数据。
-
-导入时会计算任务指纹，重复数据合并为一条记录，不重复保存。
-
-### 7.3 数据选择
-
-支持两种模式：
-
-- 随机模式：从可用历史数据中随机选取。
-- 指定模式：用户在数据页点击“指定使用”。
-
-数据页支持“换一组”，随机展示 5 条数据。
-
-### 7.4 跑步运行
-
-点击开始跑步后：
-
-```text
-配置检测 -> 选择任务数据 -> 读取任务 JSON -> 执行 Android 原生运行逻辑 -> 实时显示进度 -> 写入日志
-```
-
-停止按钮会请求中断当前运行流程。
-
-## 8. 构建方式
-
-进入工程：
+需要完整 **JDK 17**（含 `jlink`）、**Gradle 9.x**（本工程使用 `9.2.1`，仓库不含 `gradlew` wrapper）与 Android SDK `android-36` / `android-36.1`：
 
 ```powershell
-cd F:\CIL\yunrun\RunLogKotlin
+cd RunLogKotlin
+"sdk.dir=D\:\\path\\to\\Android\\sdk" | Set-Content local.properties
+gradle :core:runSelfTest :app:assembleDebug
 ```
 
-执行：
-
-```powershell
-gradle :app:assembleDebug
-```
-
-输出：
-
-```text
-RunLogKotlin/app/build/outputs/apk/debug/app-debug.apk
-```
-
-## 9. 开源清理状态
-
-已完成：
-
-- 删除旧私有访问控制相关源码和工具。
-- 删除旧远程服务源码、部署脚本和管理脚本。
-- 删除旧 APK、密钥、签名材料、反编译输出和压缩包。
-- 删除内置真实历史任务 JSON。
-- 删除本地登录/历史探针工具。
-- 更新 `.gitignore`，避免再次提交本地运行产物。
-
-推送前建议继续执行：
-
-```powershell
-rg -n "<替换为需要检查的敏感关键词>" .
-git status --short
-```
+输出产物位于：`RunLogKotlin/app/build/outputs/apk/debug/app-debug.apk`。
