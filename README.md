@@ -17,13 +17,15 @@ https://github.com/hzjh22/yunrun-apk/releases
 > **请下载最新版本。** 服务端会定期提高最低版本要求，旧版本会报
 > `code=911 当前版本过低，请升级！` 而无法读取数据。
 
-## 功能（v2.0 升级）
+## 功能（v2.0 / v2.1 升级）
 
 - **路线工作台（Tab 1）**：支持「方案 1 · 打表回放（单表锁定）」与「方案 2 · Deform 轨迹合成」（5.5m 弧长重采样 + 法向 OU 游走 + 二维漂移 + 衰减跳变 + 长度校准 + 里程/配速/步频 ±10% 抽签、等时间/等里程三向自洽、里程区间最多 5 次重抽、可选 GeoJSON 单环围栏校验）；内置离线双指缩放矢量画布与参考/发送三行对比表。
-- **执行控制台（Tab 2）**：严格执行路线工作台锁定的发送计划（「预览即所发」）；支持只读「一键准入探测」（`getHomeRunInfo` + `getRlStatus` 识别 `runFaceStatus`、`runFaceStudentStatus` 与每日时段）；默认开启离线 `Dry-Run` 演练（真实 SM2+SM4+gzip 往返校验，不联网不建记录）；真实模式支持 6 阶段执行、`passPointNum` 动态分批、`raSingleMileageMax` 截断与 `isStandard → 尾批 → finish` 结束链；内置暗色脱敏实时日志终端。
+- **执行控制台（Tab 2）**：严格执行路线工作台锁定的发送计划（「预览即所发」）；支持只读「一键准入探测」（`getHomeRunInfo` + `getRlStatus` 识别 `runFaceStatus`、`runFaceStudentStatus` 与每日时段）；内置**轻量化人脸比对配置卡片（v2.1 方案 1）**，选定照片后在屏幕**轻点 5 下**标定关键点（支持拖动微调与镜像），本地校验 `K()` 取景质量门并按 EXIF 摆正 + `720px` + `≤150KB` 阶梯压缩缓存复用，也兼容导入/复制上游检测 JSON；默认开启离线 `Dry-Run` 演练（可选模拟人脸抽检窗口，真实 SM2+SM4+gzip 往返并校验 JPEG 载荷）；真实模式支持 6 阶段执行、`randomList` 人脸窗口与 `faceTime+4s` 超时状态机、`passPointNum` 动态分批、`raSingleMileageMax` 截断与 `isStandard → 尾批 → finish` 结束链；内置暗色脱敏实时日志终端。
 - **数据仓库（Tab 3）**：保留「本学期跑步次数」实时同步卡片；支持在线提取、tasklist JSON 与 GeoJSON LineString 导入、去重合并、关键字搜索、4 维度排序、全量展示、单条预览/详情/删除。
-- **配置中心（Tab 4）**：支持「账号密码登录」（内置 `:9011/api/app/lisshtcool` 在线学校目录搜索选择器）、「导入 PCAPdroid 抓包配置」、「连通检测」、带敏感字段掩码保护的配置编辑表单、以及 3.6.7 协议与门禁策略开关（每请求随机 UUID、每请求随机 SM4+SM2 信封、`sysVersion` 请求头、严格人脸拦截、严格 `isStandard` 闸门、真实耗时推进）。
+- **配置中心（Tab 4）**：支持「账号密码登录」（内置 `:9011/api/app/lisshtcool` 在线学校目录搜索选择器）、「导入 PCAPdroid 抓包配置」、「连通检测」、带敏感字段掩码保护的配置编辑表单、以及 3.6.7 协议与门禁策略开关（每请求随机 UUID、每请求随机 SM4+SM2 信封、`sysVersion` 请求头、启用本地照片人脸比对管线、严格人脸拦截、严格 `isStandard` 闸门、真实耗时推进）。
 - **版本自适应 & 开源公告**：保留 `code=911` 自动版本适配，公告页使用本地开源声明。
+
+> **人脸比对使用前提**：账号需已在官方 App 完成首次注册与审核（`runFaceStudentStatus=Y`）；服务端比对阈值与静图校验在云端，实际通过率需以真机实测为准。
 
 详见架构与进度文档：[UPGRADE_ARCHITECTURE_V2.md](UPGRADE_ARCHITECTURE_V2.md)、[UPGRADE_PROGRESS_LOG.md](UPGRADE_PROGRESS_LOG.md)。
 

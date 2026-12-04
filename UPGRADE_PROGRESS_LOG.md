@@ -14,7 +14,10 @@
 | **Phase 1** | `:core` 加密/异常/围栏/Deform/3.6.7投影/准入评估 + 自测 | ✅ 已完成 | `0cb5db6` | `:core:runSelfTest` 全通过；Python↔Kotlin SM2/SM4/gzip 双向互解通过 |
 | **Phase 2** | `:app` 协议/传输/配置/Dry-Run/探测/会话控制器/仓库升级 | ✅ 已完成 | `0a9185b` | `:core:runSelfTest` 与 `:app:compileDebugJavaWithJavac` 编译通过 |
 | **Phase 3** | 4 标签页专业工作台 UI 重构 + 离线轨迹画布 + 瘦身 `MainActivity` | ✅ 已完成 | `a4a7175` | `:core:runSelfTest` + `:app:assembleDebug` 成功生成 `app-debug.apk` |
-| **Phase 4** | 全量验证、跨语言检验、合规扫描、文档同步与产物归档 | ✅ 已完成 | Phase 4 提交 | 6 阶段端到端测试通过；开源合规扫描 0 命中；外置 APK 归档校验完成 |
+| **Phase 4** | 全量验证、跨语言检验、合规扫描、文档同步与产物归档 | ✅ 已完成 | `f6bc403` | 6 阶段端到端测试通过；开源合规扫描 0 命中；外置 APK 归档校验完成 |
+| **Phase 5A** | v2.1 `:core` 人脸质量门 `K()` / 窗口调度 / `FaceVerifier` 状态机 / JSON 编解码 | ✅ 已完成 | `2bc4b8d` | `:core:runSelfTest`（含 6 组人脸单测与端到端人脸链路测试）全通过 |
+| **Phase 5B** | v2.1 `:app` EXIF/150KB 压缩、`FaceProfileStore`、可视 5 点标注弹窗与 Dry-Run 模拟 | ✅ 已完成 | `2d443d1` | `:core:runSelfTest` + `:app:assembleDebug` 成功打包 v2.1 APK |
+| **Phase 5C** | v2.1 架构与进度文档同步、开源合规扫描、产物归档 (`RunLog-v2.1-face-compare.apk`) | ✅ 已完成 | Phase 5C 提交 | 开源扫描 0 命中；外置 v2.1 APK 归档 SHA-256 校验完成 |
 
 ---
 
@@ -79,4 +82,21 @@
   5. 归档产物至仓库外目录 `E:\yunForNewVersion-master\yunForNewVersion-master\APK_输出\RunLog-v2.0-develop-sync.apk`：
      - **大小**：`4,675,823` 字节
      - **SHA-256**：`809BF1D42FB16ABBA3C1592A0D8AD2A678DFD7B1A0D6E01C199B458B370C1BE0`
+
+### Phase 5A / 5B / 5C：v2.1 轻量化人脸比对子系统（2026-12-04）
+- **Phase 5A（`:core`，`2bc4b8d`）**：
+  1. 扩展 `YunExceptions`（`YunFaceInputException`、`YunFaceCompressException`、`YunFaceRunStopException`）与 `YunCrypto`（`sha256Hex`、`base64NoWrap`、`faceBaseData` 脱敏）。
+  2. 新增 `core/face/` 包：`FaceModels.kt`（上游 JSON 编解码与 `source_sha256` + `bind_apply` 校验）、`FaceQualityGate.kt`（官方 `K()` / `DrawResult.b()` 质量门与手动点序归一化）、`FaceWindowScheduler.kt`（`randomList` 窗口与 `incompleteWithin`）、`FaceVerifier.kt`（`faceTime+4s` 单调时钟预算状态机）。
+  3. 扩展 `ProbeEvaluator.evaluateProbe(..., facePipelineReady)`：保留 `N`/`N0`/`N1` 阻断，并在备照就绪时将 `runFaceStatus=Y` 从红牌阻断切换为可继续状态。
+  4. `SelfTest.kt` 增补 6 组人脸单元测试与完整人脸干跑端到端验证，`:core:runSelfTest` 全通过。
+- **Phase 5B（`:app`，`2d443d1`）**：
+  1. 新增 `face/FaceImageProcessor.java`（API 23 安全 `ExifInterface(filePath)` + 镜像 + `720px` / `80..20` 阶梯压至 `≤150KB`）与 `face/FaceProfileStore.java`（私有目录一次标注复用与 S2 全量预检）。
+  2. 升级 `ApiClient`（支持超时上限感知的非抛出 JSON 调用 `postJsonUnchecked`）、`FakeApiTransport`（解包校验 `run/appFace/runFaceInfoComparison` 2 键报文、NO_WRAP Base64、JPEG 头及 `≤150KB` 上限）、`RunProbeClient`、`RunClient`、`RunSessionController`、`AppConfig`/`ConfigStore`；版本号升至 `versionCode 4 / versionName "2.1"`。
+  3. 新增 `FaceAnnotatorView` + `FaceAnnotatorDialog`：轻点 5 下标定关键点（左眼/右眼/鼻尖/左嘴/右嘴）并支持拖拽框与圆点微调、实时 `K()` 指标、镜像切换与上游 JSON 导入导出，接入 `ExecutionConsoleTab` 与 `SettingsCenterTab`。
+- **Phase 5C（验证、文档与归档）**：
+  1. `:core:runSelfTest`（`RunLog Kotlin selftest passed`）与 `:app:assembleDebug`（`BUILD SUCCESSFUL`）全部通过。
+  2. 同步 `UPGRADE_ARCHITECTURE_V2.md`、`UPGRADE_PROGRESS_LOG.md`、`README.md`、`APK_KOTLIN_PROGRESS_AND_BUGFIX_LOG.md`。
+  3. 归档产物至 `E:\yunForNewVersion-master\yunForNewVersion-master\APK_输出\RunLog-v2.1-face-compare.apk`：
+     - **大小**：`4,738,702` 字节（较 v2.0 仅增 62,879 字节，零额外第三方依赖）
+     - **SHA-256**：`1542EA2EF88D537B9159DB02E5941A7B1E7FAEE21D89201BECDCE6C58CCC5571`
 - **回滚命令**：`git checkout main` 或 `git reset --hard backup/v1.1-pre-v2-upgrade`。

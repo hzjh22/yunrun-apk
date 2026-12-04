@@ -105,3 +105,26 @@ git checkout main
 # 或基于基线标签恢复工作分支
 git reset --hard backup/v1.1-pre-v2-upgrade
 ```
+
+---
+
+## 5. v2.1 增量架构：轻量化人脸比对子系统（方案 1）
+
+为补全上游 `Zirconium233/yunForNewVersion@develop` `yun_face.py` 的人脸核验链路，同时避免引入十余 MB 的离线检测模型，v2.1 (`versionCode 4`, `versionName "2.1"`) 采用 **方案 1：App 内轻量化手动 5 点/框一次标注复用 + 兼容上游 JSON 导入导出**：
+
+### 分层设计
+
+1. **`:core` (`com.runlog.core.face.*`) 纯 Kotlin 域逻辑与状态机**：
+   - `FaceModels.kt` / `FaceBundleCodec`：定义上游兼容结构（`static.box`、`points[5]`、`score`、`space`、`source_sha256`、`bind_apply{after_exif, mirrored}`），强制内容哈希校验与坐标系声明验证；兼容旧版单标注 JSON。
+   - `FaceQualityGate.kt`：完整移植官方 `JTFaceCompareActivity.K()` 与 `DrawResult.b()`（框占宽 40%–65%、上下边距 20%–80%、左右边距 10%–90%、yaw `≤ 0.15`、pitch `0.3..0.8`、roll `≤ 15°`、`score ≥ 0.6`、IEEE-754 除零语义）；提供手动标注左右对称归位与初始人脸框推荐算法。
+   - `FaceWindowScheduler.kt`：`windowsFromRandomList` 与逐点 `WindowTrigger`（非单调/负值保护、在途窗口互斥与基线推进、`incompleteWithin` 结束前防漏守卫）。
+   - `FaceVerifier.kt`：移植 `JTFaceCompareActivity` 重试与超时预算状态机——立即重试 ≤3 次（间隔 1s）→ 30s 等待态每 3s 轮询，单调时钟 `faceTime + 4s` 严格截止、`REQ_SEND_MIN_MS = 50ms` 下限裁剪、迟到回调丢弃、`code != 200` 进重试、`data.status != "Y"` 终端失败。
+2. **`:app` (`com.runlog.face.*` & `com.runlog.ui.*`) Android 图像管线、复用缓存与交互标定**：
+   - `FaceImageProcessor.java`：API 23 安全 `ExifInterface(filePath)`（仅处理 tag 3/6/8 → 180/90/270°）+ 可选水平镜像 + 宽 `> 720` 等比缩放 q90（`≤ 720` 保留原寸 q100）+ JPEG 质量阶梯 `80..20` 压至 `≤ 153,600` 字节 + Base64 `NO_WRAP`。
+   - `FaceProfileStore.java`：保存原始照片 `face_photo.bin`、`face_detection.json` 与 `face_meta.json` 至 App 私有目录，一次标定校验通过后持久复用；跑前强制执行 S2 全量预检（解码/哈希/取景门/压缩）。
+   - `FaceAnnotatorView.java` + `FaceAnnotatorDialog.java`：点击 5 个关键点（点一下落圆点，点完自动套框并支持拖拽微调框与圆点），底部实时刷新 `K()` 四项量化指标，支持镜像预览、撤销/重算/清空以及上游 JSON 双向导入导出。
+   - `RunClient.java` + `FakeApiTransport.java`：S2 预检置前于 `/run/start`；仅在任务 `runFaceStatus="Y"` 且账号 `runFaceStudentStatus` 非 `N`/`N0`/`N1` 时按点推进触发 `run/appFace/runFaceInfoComparison`（不额外 gzip，精确 2 键 JSON `faceBaseData`/`recordId`）；Dry-Run 开关支持模拟 `randomList` 抽检窗口并解包校验 JPEG 头 `0xFF 0xD8` 与体积 `≤ 150 KB`。
+
+### 客观限制声明
+- 账号必须在官方 App 完成首次注册与审核（`runFaceStudentStatus == "Y"`）；本工具严格**不提供** `run/appFace/runFaceInfo` 自动注册。
+- 服务端比对阈值与静态照片活体风控位于云端，离线测试可严格对齐客户端取景门、缩放压缩规则、加密报文结构与超时状态机，最终通过率需由用户真机实测确认。

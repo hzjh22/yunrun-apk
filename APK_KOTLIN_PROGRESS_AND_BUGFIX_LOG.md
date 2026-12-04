@@ -124,3 +124,10 @@ gradle :app:assembleDebug
 - **`:app` 协议与执行链**：接入 `ApiTransport`/`FakeApiTransport` 离线 Dry-Run 假传输、3.6.7 11 项请求头（含 `sysVersion`）与 `CookieManager`、保留 `code=911` 自动适配、`SchoolDirectoryClient`（`:9011/api/app/lisshtcool`）、`RunProbeClient` 只读准入探测、`RunClient` 6 阶段执行与 `isStandard → 尾批 → finish` 链、`RunPlanStore`「预览锁定发送」及 `RunSessionController`。
 - **UI 工作台重构**：拆解 `MainActivity.java` 并移除硬编码假状态，重构为 `路线` / `执行` / `数据` / `配置` 4 标签页专业工作台与离线可缩放矢量轨迹画布 `TrajectoryCanvasView`。
 - **详细设计与进度记录**：见 [UPGRADE_ARCHITECTURE_V2.md](UPGRADE_ARCHITECTURE_V2.md) 与 [UPGRADE_PROGRESS_LOG.md](UPGRADE_PROGRESS_LOG.md)。
+
+## 2026-12-04 v2.1 增量更新（轻量化方案 1 人脸比对闭环）
+
+- **`:core` 人脸子系统**：移植 `yun_face.py` 的 `FaceQualityGate`（官方 `K()` 框宽/边距/yaw/pitch/roll/分数门）、`FaceBundleCodec`（`source_sha256` 与 `bind_apply` 绑定）、`WindowTrigger`（`randomList` 逐点距离跨越调度与 `incompleteWithin` 防漏）和 `FaceVerifier`（立即重试 ≤3 次 + 30s 等待轮询 + `faceTime+4s` 单调预算截止）。
+- **`:app` 图像与可视标定**：新增 `FaceImageProcessor`（API 23 安全 `ExifInterface(filePath)`、镜像、720px/150KB 阶梯压缩）、`FaceProfileStore`（私有目录缓存复用 + 跑前 S2 全量预检）、`FaceAnnotatorView`/`FaceAnnotatorDialog`（画面轻点 5 下完成标注并可拖框/圆点微调，支持导入导出上游 JSON）。
+- **端到端 Dry-Run 演练**：执行页新增照片配置卡与「Dry-Run 模拟人脸抽检窗口」开关，`FakeApiTransport` 真实解密验证 `run/appFace/runFaceInfoComparison` 2 键报文、NO_WRAP Base64、JPEG 头和 ≤150KB 上限。
+- **工程版本**：升至 `versionCode 4 / versionName "2.1"`，零额外第三方依赖，APK 体积仅 4.52 MB。
