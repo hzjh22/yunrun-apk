@@ -15,6 +15,7 @@ import android.widget.TextView;
 
 import com.runlog.core.protocol.HomeTaskRule;
 import com.runlog.core.protocol.ProbeEvaluator;
+import com.runlog.core.protocol.ProbeReport;
 import com.runlog.core.protocol.SchoolEntry;
 import com.runlog.data.AppConfig;
 import com.runlog.data.ConfigValidationResult;
@@ -79,6 +80,30 @@ public class SettingsCenterTab {
         statusCard.addView(UiTheme.kvRow(ctx, "deviceId", blank(cfg.deviceId) ? "-" : Masking.value(cfg.deviceId)));
         statusCard.addView(UiTheme.kvRow(ctx, "uuid", blank(cfg.uuid) ? "-" : Masking.value(cfg.uuid)));
         statusCard.addView(UiTheme.kvRow(ctx, "版本 / 系统", "v" + cfg.appEdition + " · Android " + cfg.sysVersion));
+
+        // 人脸核验需求判断（数据来自最近一次只读探测 run/getHomeRunInfo + run/getRlStatus）
+        FaceGateInfo faceInfo = resolveFaceGateInfo();
+        statusCard.addView(UiTheme.kvRow(ctx, "任务人脸核验", faceInfo.headline));
+        statusCard.addView(UiTheme.kvRow(ctx, "判断依据", faceInfo.detail));
+        if (faceInfo.needsProbe) {
+            statusCard.addView(UiTheme.banner(
+                    ctx,
+                    faceInfo.bannerTitle,
+                    faceInfo.bannerBody,
+                    UiTheme.AMBER_SOFT,
+                    UiTheme.AMBER_DEEP,
+                    0xFFFCD34D
+            ));
+        } else if (faceInfo.faceTask) {
+            statusCard.addView(UiTheme.banner(
+                    ctx,
+                    faceInfo.bannerTitle,
+                    faceInfo.bannerBody,
+                    UiTheme.PRIMARY_SOFT,
+                    UiTheme.PRIMARY_DEEP,
+                    0xFFBFDBFE
+            ));
+        }
         if (!val.valid || !val.warnings.isEmpty()) {
             statusCard.addView(UiTheme.banner(
                     ctx,
@@ -238,6 +263,96 @@ public class SettingsCenterTab {
         root.addView(maintCard);
 
         return root;
+    }
+
+    /**
+     * 人脸核验需求的展示模型。
+     *
+     * <p>判断完全来自服务端下发，本地不做任何推断：
+     * <ul>
+     *   <li>{@code runFaceStatus}（任务级，来自 run/getHomeRunInfo 的 cralist[0]）
+     *       —— 该任务是否要求跑步中抽检人脸；官方客户端只认 {@code "Y"}</li>
+     *   <li>{@code runFaceStudentStatus}（学生级，来自 run/getRlStatus）
+     *       —— 该账号的人脸注册状态</li>
+     * </ul>
+     */
+    private static final class FaceGateInfo {
+        boolean probed;
+        boolean needsProbe;
+        boolean faceTask;
+        String headline = "-";
+        String detail = "-";
+        String bannerTitle = "";
+        String bannerBody = "";
+    }
+
+    /** 汇总最近一次探测结果，生成「是否需要人脸」的展示文案。 */
+    private FaceGateInfo resolveFaceGateInfo() {
+        FaceGateInfo info = new FaceGateInfo();
+        ProbeReport report = RunPlanStore.get().getProbeReport();
+        if (report == null || report.homeRule == null) {
+            info.probed = false;
+            info.needsProbe = true;
+            info.headline = "未知（尚未探测）";
+            info.detail = "点击下方「连通检测」读取服务端任务规则";
+            info.bannerTitle = "未探测人脸要求";
+            info.bannerBody = "任务是否要求人脸由服务端 runFaceStatus 决定，"
+                    + "本地无法推断。请先执行一次「连通检测」（只读，不会创建跑步记录）。";
+            return info;
+        }
+
+        HomeTaskRule rule = report.homeRule;
+        String taskFace = rule.runFaceStatus == null ? "" : rule.runFaceStatus.trim().toUpperCase(Locale.US);
+        String stu = report.faceStudentStatus == null
+                ? "" : report.faceStudentStatus.trim().toUpperCase(Locale.US);
+        String gate = report.faceGateLevel == null ? "" : report.faceGateLevel;
+
+        info.probed = true;
+        info.faceTask = "Y".equals(taskFace);
+
+        String taskText;
+        if (taskFace.isEmpty()) {
+            taskText = "runFaceStatus=null（无需人脸抽检）";
+        } else if ("N".equals(taskFace)) {
+            taskText = "runFaceStatus=N（无需人脸抽检）";
+        } else if ("Y".equals(taskFace)) {
+            taskText = "runFaceStatus=Y（需要人脸抽检）";
+        } else {
+            taskText = "runFaceStatus=" + taskFace + "（未知值）";
+        }
+        String stuText = stu.isEmpty() ? "未返回" : stu;
+        info.detail = taskText + " · 账号人脸状态=" + stuText;
+
+        if (info.faceTask) {
+            info.headline = "需要人脸";
+        } else if ("CLEAR".equals(gate)) {
+            info.headline = "不需要人脸";
+        } else {
+            info.headline = "状态待确认";
+        }
+
+        // 只有真正会阻断/需要注意的组合才挂横幅
+        if ("BLOCKED_STUDENT_STATUS".equals(gate)) {
+            info.needsProbe = false;
+            info.bannerTitle = "账号人脸状态受阻";
+            info.bannerBody = "N1 表示审核中（官方客户端同样禁跑）；"
+                    + "N / N0 表示需先在官方 App 完成人脸采集，本工具不提供自动采集。";
+        } else if ("BLOCKED_FACE_REQUIRED".equals(gate)) {
+            info.needsProbe = false;
+            info.bannerTitle = "本任务需要人脸，但本地未就绪";
+            info.bannerBody = "任务 runFaceStatus=Y，需先在「执行」页完成照片与 5 点标注，"
+                    + "否则将在创建跑步记录前被拦截。";
+        } else if ("FACE_PIPELINE_READY".equals(gate)) {
+            info.needsProbe = false;
+            info.bannerTitle = "人脸管线已就绪";
+            info.bannerBody = "任务要求人脸抽检，已具备可用照片与标注；"
+                    + "到达服务端下发的 randomList 窗口时会自动上传比对。";
+        } else if ("WARN_UNKNOWN".equals(gate)) {
+            info.needsProbe = false;
+            info.bannerTitle = "人脸状态未知";
+            info.bannerBody = "服务端返回了非预期的人脸状态值，严格模式下建议先核查再开跑。";
+        }
+        return info;
     }
 
     private EditText addFormField(Context ctx, LinearLayout card, String label, String value, int inputType) {
@@ -460,7 +575,37 @@ public class SettingsCenterTab {
             try {
                 String homeJson = new ApiClient(snapshot).postJsonChecked("run/getHomeRunInfo", "", false, snapshot.fixedEnvelope).toString();
                 HomeTaskRule rule = ProbeEvaluator.parseHomeTaskRule(homeJson);
+
+                // 学生级人脸状态：run/getRlStatus（只读）。失败不阻断，按未知处理。
+                String stuStatus = "";
+                if (rule != null && rule.raRunArea != null && !rule.raRunArea.isEmpty()) {
+                    try {
+                        String rlJson = new ApiClient(snapshot)
+                                .postJsonChecked("run/getRlStatus", "{\"raRunArea\":\"" + rule.raRunArea + "\"}", false, snapshot.fixedEnvelope)
+                                .toString();
+                        stuStatus = ProbeEvaluator.parseFaceStudentStatus(rlJson);
+                    } catch (Exception ignored) {
+                        // 保留空值，ProbeEvaluator 会按「未查询」处理
+                    }
+                }
+
+                // 人脸比对管线是否就绪（照片 + 5 点标注均已通过预检）
+                boolean facePipelineReady = false;
+                if (host.faceProfileStore() != null) {
+                    try {
+                        host.faceProfileStore().prepareAndValidate();
+                        facePipelineReady = true;
+                    } catch (Exception ignored) {
+                        facePipelineReady = false;
+                    }
+                }
+
+                ProbeReport report = ProbeEvaluator.evaluateProbe(
+                        rule, stuStatus, null, "", facePipelineReady);
+                RunPlanStore.get().setProbeReport(report, false);
+
                 String learned = ApiClient.learnedEdition();
+                final String stuFinal = stuStatus;
                 host.activity().runOnUiThread(() -> {
                     if (learned != null && !learned.isEmpty() && !learned.equals(host.config().appEdition)) {
                         host.config().appEdition = learned;
@@ -469,7 +614,10 @@ public class SettingsCenterTab {
                     host.refreshTopShell();
                     String detail = rule == null
                             ? "接口返回 code=200（无 cralist）"
-                            : "连通正常：" + rule.raName + " | 人脸=" + rule.runFaceStatus;
+                            : "连通正常：" + rule.raName
+                              + " | 人脸=" + (rule.runFaceStatus == null || rule.runFaceStatus.isEmpty()
+                                      ? "null(无需)" : rule.runFaceStatus)
+                              + " | 账号人脸=" + (stuFinal.isEmpty() ? "未返回" : stuFinal);
                     host.setTopStatus(detail, false);
                     host.fileLog().append("连通检测成功: " + detail);
                     host.refreshCurrentTab();
