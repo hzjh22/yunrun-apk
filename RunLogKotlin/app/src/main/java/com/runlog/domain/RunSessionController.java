@@ -171,6 +171,23 @@ public final class RunSessionController {
         if (fileLog != null) {
             fileLog.append("启动会话: dryRun=" + isDryRun + ", scheme=" + plan.scheme + ", title=" + plan.sourceTitle);
         }
+        // 真实提交挂前台服务 + 唤醒锁，避免息屏进入 Doze 后批间隔被拉长导致时间轴失真；
+        // dry-run 不联网且很快就结束，不占用保活。
+        if (!isDryRun) {
+            try {
+                android.content.Context appCtx = com.runlog.app.AppContext.get();
+                if (appCtx != null) {
+                    com.runlog.service.RunForegroundService.start(appCtx, "跑步会话进行中 · " + plan.sourceTitle);
+                    appendLog("[保活] 已启动前台服务与唤醒锁，防止息屏中断计时");
+                    if (fileLog != null) fileLog.append("保活: 前台服务已启动");
+                }
+            } catch (Exception keepAliveEx) {
+                String kmsg = keepAliveEx.getMessage() == null
+                        ? keepAliveEx.getClass().getSimpleName() : keepAliveEx.getMessage();
+                appendLog("[保活] 启动失败（继续执行）: " + kmsg);
+                if (fileLog != null) fileLog.append("保活启动失败: " + kmsg);
+            }
+        }
         notifyObserver();
 
         new Thread(() -> {
@@ -222,6 +239,15 @@ public final class RunSessionController {
             } finally {
                 running = false;
                 stopRequested = false;
+                // 无论成功、失败还是被用户停止，都要撤下前台服务并释放唤醒锁
+                try {
+                    android.content.Context appCtx = com.runlog.app.AppContext.get();
+                    if (appCtx != null) {
+                        com.runlog.service.RunForegroundService.stop(appCtx);
+                    }
+                } catch (Exception ignored) {
+                    // 停止保活失败不影响会话结果
+                }
                 notifyObserver();
                 if (onCompleteUi != null) {
                     mainHandler.post(onCompleteUi);

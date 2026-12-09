@@ -57,7 +57,14 @@ data class IsStandardVerdict(
     @JvmField val url: String,
     @JvmField val listCount: Int,
     @JvmField val approved: Boolean,
-    @JvmField val reason: String
+    @JvmField val reason: String,
+    /**
+     * 服务端 `data.list` 的原始条目（每条一项未达标原因）。
+     *
+     * 之前只保留 {@link #listCount}，导致失败时日志里只有「listCount=4」这种数量，
+     * 看不到具体是配速、里程还是步频不达标，只能靠猜。这里原样保留。
+     */
+    @JvmField val listItems: List<String> = emptyList()
 )
 
 /**
@@ -372,6 +379,23 @@ object ProbeEvaluator {
         val msg = strField(data, "msg")
         val url = strField(data, "url")
         val listCount = data.getAsJsonArray("list")?.size() ?: 0
+        // 保留每条未达标原因的可读文本：元素可能是字符串，也可能是带 name/msg 的对象。
+        val listItems = ArrayList<String>()
+        data.getAsJsonArray("list")?.forEach { item ->
+            when {
+                item == null || item.isJsonNull -> Unit
+                item.isJsonPrimitive -> listItems.add(item.asString)
+                item.isJsonObject -> {
+                    val o = item.asJsonObject
+                    val text = listOf("msg", "name", "reason", "desc")
+                        .mapNotNull { k -> o.get(k)?.takeIf { !it.isJsonNull }?.asString }
+                        .firstOrNull { it.isNotBlank() }
+                        ?: o.toString()
+                    listItems.add(text)
+                }
+                else -> listItems.add(item.toString())
+            }
+        }
 
         if (isCheat == "Y") {
             return IsStandardVerdict(
@@ -381,7 +405,8 @@ object ProbeEvaluator {
                 url = url,
                 listCount = listCount,
                 approved = false,
-                reason = "服务端标记 isCheat=Y，已阻止尾批与 finish"
+                reason = "服务端标记 isCheat=Y，已阻止尾批与 finish",
+                listItems = listItems
             )
         }
         if (isStandard != "Y") {
@@ -392,7 +417,8 @@ object ProbeEvaluator {
                 url = url,
                 listCount = listCount,
                 approved = false,
-                reason = "isStandard=${isStandard.ifEmpty { "空" }}，未确认达标"
+                reason = "isStandard=${isStandard.ifEmpty { "空" }}，未确认达标",
+                listItems = listItems
             )
         }
         return IsStandardVerdict(
@@ -402,7 +428,8 @@ object ProbeEvaluator {
             url = url,
             listCount = listCount,
             approved = true,
-            reason = "isStandard=Y，状态预检通过"
+            reason = "isStandard=Y，状态预检通过",
+            listItems = listItems
         )
     }
 

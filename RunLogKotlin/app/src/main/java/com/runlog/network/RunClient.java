@@ -476,6 +476,12 @@ public class RunClient {
                 + " isCheat=" + verdict.isCheat
                 + " msg=" + verdict.msg
                 + " listCount=" + verdict.listCount);
+        // 逐条打印未达标原因：不打印的话只能看到数量，无从判断是哪项指标出问题
+        if (verdict.listItems != null && !verdict.listItems.isEmpty()) {
+            for (int li = 0; li < verdict.listItems.size(); li++) {
+                log(listener, "[isStandard] 未达标原因#" + (li + 1) + ": " + verdict.listItems.get(li));
+            }
+        }
 
         if ("Y".equals(verdict.isCheat) || (cfg.strictIsStandard && !verdict.approved)) {
             throw new YunIsStandardRejectedException(verdict.isStandard, verdict.isCheat, verdict.msg);
